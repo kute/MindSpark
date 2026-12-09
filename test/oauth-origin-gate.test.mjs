@@ -21,13 +21,18 @@ const configured = (location, GH_OAUTH = SHIPPED) =>
 const at = (origin) => { const u = new URL(origin); return { origin: u.origin, hostname: u.hostname }; };
 
 describe('oauthConfigured - the button exists only on the origin the worker delivers to', () => {
-  test('the shipped config names an appOrigin, and it is the maintainer deployment', () => {
+  test('the shipped config names an appOrigin, and the worker sits on https', () => {
     assert.ok(SHIPPED.appOrigin, 'appOrigin must ship alongside clientId/workerUrl');
     assert.equal(new URL(SHIPPED.appOrigin).origin, SHIPPED.appOrigin, 'appOrigin is a bare origin');
-    assert.notEqual(new URL(SHIPPED.workerUrl).origin, SHIPPED.appOrigin, 'the app and the worker are two deploys');
+    assert.equal(new URL(SHIPPED.appOrigin).protocol, 'https:', 'appOrigin is https');
+    // One Worker can serve both the app and the API (assets + script), so the
+    // worker URL is either that same origin or a separate workers.dev deploy.
+    const workerOrigin = new URL(SHIPPED.workerUrl).origin;
+    assert.ok(workerOrigin === SHIPPED.appOrigin || /\.workers\.dev$/.test(workerOrigin),
+      'the worker is the app origin itself, or a separate workers.dev deploy');
   });
 
-  test('true on the maintainer deployment itself', () => {
+  test('true on the deployment the worker delivers to', () => {
     assert.equal(configured(at(SHIPPED.appOrigin)), true);
   });
 

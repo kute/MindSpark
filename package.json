@@ -30,6 +30,6 @@
   },
   "devDependencies": {
     "@yao-pkg/pkg": "^6.0.0",
-    "wrangler": "^4.100.0"
+    "wrangler": "^4.172.1"
   }
 }

@@ -8,6 +8,19 @@ OAuth App *client secret*, so it can't run in the browser).
 If you don't deploy this and leave `GH_OAUTH` blank in `public/app.js`, only the
 PAT login shows - nothing else changes.
 
+## Two ways to deploy
+
+- **One Worker (the root `wrangler.jsonc` does this):** the same Worker serves
+  `public/` as static assets and answers `/callback` and `/api/*` (import,
+  session, collab WebSocket). `assets.run_worker_first` sends only the API paths
+  to the script. Deploy from the repo root with `wrangler deploy`. App and API
+  share one origin, so `GH_OAUTH.workerUrl` equals `GH_OAUTH.appOrigin`, and the
+  CSP needs no extra host beyond `'self'`.
+- **Separate OAuth Worker (this folder's `wrangler.toml`):** deploy from here,
+  point `GH_OAUTH.workerUrl` at it while `GH_OAUTH.appOrigin` stays the app's
+  origin, and add that worker origin to all three CSP copies plus
+  `test/csp.test.mjs`.
+
 ## Deploy
 
 1. **Create a GitHub OAuth App** → https://github.com/settings/developers → *New OAuth App*

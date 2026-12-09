@@ -506,7 +506,13 @@ const CloudStore = {
   // on every read and every write); GitHub and Gitea ignore it entirely.
   forge:FORGES[DEFAULT_FORGE], instance:null, branch:null,
 
-  _apiBase(){ return this.forge.apiBase(this.instance); },
+  // GitHub goes through the same-origin proxy when this deployment has one
+  // (see githubApiBase); the other forges keep their own base URL. Scopes that
+  // lift this object out of app.js without that helper keep the direct base.
+  _apiBase(){
+    const proxied = this.forge.id === 'github' && typeof githubApiBase === 'function' ? githubApiBase() : '';
+    return proxied || this.forge.apiBase(this.instance);
+  },
   _api(path){ return this._apiBase() + path; },
   // The coordinates every forge request needs, assembled in ONE place so a
   // descriptor method can never be handed a half-populated set.
@@ -647,6 +653,9 @@ const CloudStore = {
     let r;
     try{ r=await this._fetch(this._api('/user'),{},t); }
     catch(e){
+      // Never swallowed: this is the failure that stops a sign-in, so the cause
+      // goes to the console even though the overlay gets the readable version.
+      console.warn('Could not reach '+this.forge.label+':', e && e.message ? e.message : e);
       throw new Error('Could not reach '+(this.instance||this.forge.label)+'. Check the address, that the instance is reachable from this browser, and that it allows cross-origin API requests from '+location.origin+'.');
     }
     if(!r.ok) throw new Error('Invalid '+this.forge.label+' token (HTTP '+r.status+')');
@@ -17867,15 +17876,30 @@ function hideUserPill(){ const pill=$('#userPill'); if(pill) pill.style.display=
 // browser dropped it and the overlay just sat there (issue #43).
 // ============================================================
 const GH_OAUTH = {
-  clientId: 'Ov23liCukvrI3Zs9p3Px',
-  workerUrl: 'https://mindspark-oauth.githubpage.workers.dev/',
-  appOrigin: 'https://mindspark.githubpage.workers.dev'
+  clientId: 'Ov23liuqkGzNuUX5ZOgq',
+  workerUrl: 'https://mindspark.forwhy.dpdns.org/',
+  appOrigin: 'https://mindspark.forwhy.dpdns.org',
+  // GitHub REST goes through the Worker on this origin at this path (see
+  // ghProxy in worker/oauth-worker.js). The browser then only talks to its own
+  // origin, so a network that cannot reach api.github.com (corporate filter,
+  // DNS interference, blocked third-party CORS) no longer breaks sign-in.
+  // Blank means direct https://api.github.com.
+  apiProxy: '/api/gh'
 };
 function oauthConfigured(){
   if(/(^|\.)github\.io$/.test(location.hostname)) return false;
   if(!(GH_OAUTH.clientId && GH_OAUTH.workerUrl && GH_OAUTH.appOrigin)) return false;
   let allowed; try{ allowed = new URL(GH_OAUTH.appOrigin).origin; }catch(e){ return false; }
   return allowed === location.origin;
+}
+// The GitHub REST base this page uses. With a Worker on this origin it is the
+// same-origin proxy; anywhere else (GitHub Pages, local server, localhost) it is
+// the direct URL, because there is nothing to proxy through.
+function githubApiBase(){
+  try{
+    if(oauthConfigured() && GH_OAUTH.apiProxy) return location.origin + GH_OAUTH.apiProxy;
+  }catch(e){}
+  return 'https://api.github.com';
 }
 // The popup normally reports back by postMessage before it closes itself. If it
 // closes and nothing arrives, the worker handed the token to some other origin
