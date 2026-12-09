@@ -109,21 +109,24 @@ $WRANGLER deploy
 say "smoke test"
 # This machine may not resolve the zone (restricted DNS), so fall back to the
 # authoritative name server and pin the address for the curl.
+# expect is a space-separated list of acceptable codes: GitHub answers 401 for
+# a bad credential and 403 when the caller is anonymous and rate limited, and
+# both prove the request reached the API.
 probe() {
   local url=$1 expect=$2 code host ip
   code=$(curl -sS -m 20 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
-  if [ "$code" = "$expect" ]; then
+  case " $expect " in *" $code "*)
     printf 'ok    %s -> %s\n' "$url" "$code"
-    return 0
-  fi
+    return 0 ;;
+  esac
   host=$(printf '%s' "$url" | sed -E 's#^https?://([^/]+).*#\1#')
   ip=$(dig +short @sharon.ns.cloudflare.com "$host" 2>/dev/null | head -1 || true)
   if [ -n "$ip" ]; then
     code=$(curl -sS -m 20 --resolve "$host:443:$ip" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
-    if [ "$code" = "$expect" ]; then
+    case " $expect " in *" $code "*)
       printf 'ok    %s -> %s (pinned %s)\n' "$url" "$code" "$ip"
-      return 0
-    fi
+      return 0 ;;
+    esac
   fi
   printf 'warn  %s -> %s (expected %s)\n' "$url" "${code:-no answer}" "$expect" >&2
   return 1
@@ -133,7 +136,8 @@ status=0
 probe "$DOMAIN/" 200 || status=1
 probe "$DOMAIN/app.js" 200 || status=1
 probe "$DOMAIN/callback" 200 || status=1
-probe "$DOMAIN/api/gh/user" 401 || status=1
+probe "$DOMAIN/api/session" 405 || status=1
+probe "$DOMAIN/api/gh/user" "401 403" || status=1
 printf '\nworkers.dev entry: %s\n' "$WORKERS_DEV"
 
 say "done"
