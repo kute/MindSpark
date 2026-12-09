@@ -57,8 +57,8 @@ const headersPolicy = () => {
 // Server mode disables both (collabAvailable() requires MODE==='cloud'), which
 // is why server.js legitimately omits these two.
 const WORKER_ONLY = [
-  'https://mindspark-oauth.githubpage.workers.dev',
-  'wss://mindspark-oauth.githubpage.workers.dev',
+  'https://mindspark.forwhy.dpdns.org',
+  'wss://mindspark.forwhy.dpdns.org',
 ];
 
 describe('Content-Security-Policy stays in sync across the three deployments', () => {

@@ -1,14 +1,53 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "mindspark",
+  // The Worker script serves the API routes (OAuth callback, GPT import, session,
+  // collab WebSocket). Static files come from public/ via the ASSETS binding, and
+  // only the API paths are sent to the script first (assets.run_worker_first).
+  "main": "worker/oauth-worker.js",
   "compatibility_date": "2026-06-11",
+  // Keep the public https://mindspark.<account>.workers.dev URL on. Without this
+  // (or with it off) the script still deploys but the URL answers 404.
+  "workers_dev": true,
+  // Canonical origin: a zone on this account, so the app is reachable where
+  // *.workers.dev is blocked at the network level.
+  "routes": [
+    {
+      "pattern": "mindspark.forwhy.dpdns.org",
+      "custom_domain": true
+    }
+  ],
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
   "observability": {
     "enabled": true
   },
   "assets": {
-    "directory": "public"
+    "directory": "public",
+    "binding": "ASSETS",
+    "run_worker_first": [
+      "/api/*",
+      "/callback"
+    ]
   },
-  "compatibility_flags": [
-    "nodejs_compat"
+  "vars": {
+    "ALLOWED_ORIGIN": "https://mindspark.forwhy.dpdns.org"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COLLAB",
+        "class_name": "CollabRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "CollabRoom"
+      ]
+    }
   ]
 }
