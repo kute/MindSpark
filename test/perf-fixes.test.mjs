@@ -1,4 +1,8 @@
 // Performance fixes, pinned so they cannot quietly regress:
+
+// Descriptor methods call this by its global name (AGENTS.md rule 4: the code is
+// not bent around the harness, the harness supplies the dependency).
+installGhApiProxy();
 //  - a node signature carries a short key per image, not the megabytes of the
 //    data URI (it was stringified for every node on every render, and kept);
 //  - cross-map search reads each map once per version, not on every query;
@@ -7,6 +11,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadFns } from './helpers/load-app-fns.mjs';
+import { installGhApiProxy } from './helpers/gh-proxy-global.mjs';
 
 const APP = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 

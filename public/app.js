@@ -152,7 +152,9 @@ const ServerStore = {
 const FORGES = {
   github: {
     id:'github', label:'GitHub', selfHosted:false,
-    apiBase(){ return 'https://api.github.com'; },
+    // The optional same-origin proxy lives here, not in CloudStore: one row per
+    // forge is how this codebase keeps per-forge plumbing (AGENTS.md rule 3).
+    apiBase(){ return ghApiProxy() || 'https://api.github.com'; },
     webBase(){ return 'https://github.com'; },
     headers(t){ return {Authorization:`token ${t}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'}; },
     createRepoPath:'/user/repos',
@@ -17899,13 +17901,38 @@ function hideUserPill(){ const pill=$('#userPill'); if(pill) pill.style.display=
 const GH_OAUTH = {
   clientId: 'Ov23liCukvrI3Zs9p3Px',
   workerUrl: 'https://mindspark-oauth.githubpage.workers.dev/',
-  appOrigin: 'https://mindspark.githubpage.workers.dev'
+  appOrigin: 'https://mindspark.githubpage.workers.dev',
+  // Optional. A deployment that runs its own Worker can have GitHub REST served
+  // through it, so a browser that cannot reach api.github.com still signs in.
+  // Set the absolute worker URL (https://<worker>/api/gh) for the two-deploy
+  // layout this repo documents, or a same-origin path (/api/gh) if your
+  // deployment also serves public/ from that Worker. Blank keeps the direct
+  // api.github.com base, which is what every deployment without a Worker needs.
+  apiProxy: ''
 };
 function oauthConfigured(){
   if(/(^|\.)github\.io$/.test(location.hostname)) return false;
   if(!(GH_OAUTH.clientId && GH_OAUTH.workerUrl && GH_OAUTH.appOrigin)) return false;
   let allowed; try{ allowed = new URL(GH_OAUTH.appOrigin).origin; }catch(e){ return false; }
   return allowed === location.origin;
+}
+// The GitHub REST base this page should use, or '' for the direct API.
+// GitHub reaches for this through its descriptor (FORGES.github.apiBase), which
+// is where per-forge plumbing lives; CloudStore never branches on a forge id.
+// A path resolves against this page, so it can only reach the origin the page
+// came from and is safe on any host. An absolute worker URL is honoured only
+// when the deployment pinned its own appOrigin, the same gate #43 put on token
+// delivery, so a fork that copied public/ cannot forward its users' tokens to
+// someone else's Worker.
+function ghApiProxy(){
+  try{
+    if(typeof GH_OAUTH === 'undefined' || typeof location === 'undefined') return '';
+    const p = GH_OAUTH.apiProxy;
+    if(!p) return '';
+    if(p.charAt(0) === '/') return location.origin + p;
+    if(oauthConfigured()) return p.replace(/\/+$/, '');
+  }catch(e){}
+  return '';
 }
 // The popup normally reports back by postMessage before it closes itself. If it
 // closes and nothing arrives, the worker handed the token to some other origin

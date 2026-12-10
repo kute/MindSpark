@@ -1,4 +1,8 @@
 // The forge descriptors are unit-tested next door; this drives the real
+
+// Descriptor methods call this by its global name (AGENTS.md rule 4: the code is
+// not bent around the harness, the harness supplies the dependency).
+installGhApiProxy();
 // CloudStore against a stubbed network and asserts the requests it actually
 // emits - method, URL and body - for a full sign-in, save, read, history and
 // delete.
@@ -17,6 +21,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { installGhApiProxy } from './helpers/gh-proxy-global.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');

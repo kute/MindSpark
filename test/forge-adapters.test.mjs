@@ -1,4 +1,8 @@
 // CloudStore stores maps as files in a git repo over the forge's REST API.
+
+// Descriptor methods call this by its global name (AGENTS.md rule 4: the code is
+// not bent around the harness, the harness supplies the dependency).
+installGhApiProxy();
 // Gitea mirrors GitHub's contents API and Forgejo is a Gitea fork, so one
 // descriptor serves both - which is exactly why this needs guarding: the
 // adapters look interchangeable, so a GitHub-shaped assumption can leak back
@@ -14,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { extractConst } from './helpers/load-app-fns.mjs';
+import { installGhApiProxy } from './helpers/gh-proxy-global.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');

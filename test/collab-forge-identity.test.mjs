@@ -1,4 +1,8 @@
 // Named collaborators and link permissions need a VERIFIED identity from the
+
+// Descriptor methods call this by its global name (AGENTS.md rule 4: the code is
+// not bent around the harness, the harness supplies the dependency).
+installGhApiProxy();
 // collaboration backend. Until now that was GitHub-only twice over: the client
 // asked for an identity with the bare token (so a backend could not know which
 // forge to verify it against), and "Manage access" was shown when the forge
@@ -17,6 +21,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { extractFunction, extractConst, loadFns } from './helpers/load-app-fns.mjs';
+import { installGhApiProxy } from './helpers/gh-proxy-global.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const APP = readFileSync(join(ROOT, 'public', 'app.js'), 'utf8');

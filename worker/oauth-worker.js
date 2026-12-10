@@ -27,6 +27,7 @@
 // -----------------------------------------------------------------------------
 
 import { handleImport } from './import-core.js';
+import { handleGhProxy } from './gh-proxy.js';
 export { CollabRoom } from './collab-do.js';
 import { signJWT } from './auth-core.js';
 
@@ -77,6 +78,12 @@ export default {
     // GPT map import (POST /api/import) - returns a read-only #view= share link.
     if (url.pathname === '/api/import' && request.method === 'POST') {
       return handleImport(request, env);
+    }
+
+    // GitHub REST for deployments whose browser cannot reach api.github.com.
+    // Opt-in: handleGhProxy refuses unless ALLOWED_ORIGIN is configured.
+    if (url.pathname === '/api/gh' || url.pathname.startsWith('/api/gh/')) {
+      return handleGhProxy(request, env, url);
     }
 
     if (url.pathname === '/callback') {
