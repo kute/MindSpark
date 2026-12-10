@@ -33,48 +33,49 @@
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=Caveat:wght@500;700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@400;700&family=Fredoka:wght@400;600&family=Oswald:wght@400;600&family=Roboto+Condensed:wght@400;600&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@400;500;700&family=Quicksand:wght@400;600;700&family=Anek+Latin:wght@400..800&display=swap" rel="stylesheet" media="print" id="gfonts">
 <link rel="stylesheet" href="./styles.css">
 <script src="./boot.js"></script>
+<script src="./i18n.js"></script>
 </head>
 <body>
 <div class="app">
   <div id="tabStrip" class="hidden">
     <div class="tab-row" id="tabRow"></div>
-    <button class="tab-new" id="tabNew" title="New map">＋</button>
+    <button class="tab-new" id="tabNew" title="New map" data-i18n-attr="title:map.new">＋</button>
   </div>
   <div class="topbar">
-    <input class="title-edit" id="mapTitle" placeholder="Untitled map" />
+    <input class="title-edit" id="mapTitle" placeholder="Untitled map" data-i18n-attr="placeholder:map.untitledMap" />
     <div class="tb-group">
-      <button class="tb" id="undo" title="Undo (Ctrl+Z)">↶</button>
-      <button class="tb" id="redo" title="Redo (Ctrl+Y)">↷</button>
+      <button class="tb" id="undo" title="Undo (Ctrl+Z)" data-i18n-attr="title:edit.undo">↶</button>
+      <button class="tb" id="redo" title="Redo (Ctrl+Y)" data-i18n-attr="title:edit.redo">↷</button>
     </div>
     <span class="tb-sep"></span>
     <div class="tb-group">
-      <button class="tb wide primary" id="addChild" title="Add child (Tab)">＋ Topic</button>
-      <button class="tb" id="layout" title="Tidy layout (rearrange topics into a balanced tree)">⟐</button>
-      <button class="tb" id="collapseAll" title="Collapse / expand all branches, one level per click">⊟</button>
-      <button class="tb" id="mdToggle" title="Markdown mode - edit as text with live preview">&lt;/&gt;</button>
+      <button class="tb wide primary" id="addChild" title="Add child (Tab)" data-i18n="node.addTopic" data-i18n-attr="title:node.addChild">＋ Topic</button>
+      <button class="tb" id="layout" title="Tidy layout (rearrange topics into a balanced tree)" data-i18n-attr="title:layout.tidy">⟐</button>
+      <button class="tb" id="collapseAll" title="Collapse / expand all branches, one level per click" data-i18n-attr="title:node.collapseAll">⊟</button>
+      <button class="tb" id="mdToggle" title="Markdown mode - edit as text with live preview" data-i18n-attr="title:markdown.mode">&lt;/&gt;</button>
     </div>
     <div class="spacer"></div>
     <div class="search-wrap" id="searchWrap">
-      <input id="search" placeholder="Find in nodes…" autocomplete="off" />
+      <input id="search" placeholder="Find in nodes…" data-i18n-attr="placeholder:search.find" autocomplete="off" />
       <span class="search-count" id="searchCount"></span>
-      <button class="search-toggle" id="allMapsToggle" title="Search across all maps">🌐</button>
-      <button class="search-toggle" id="replaceToggle" title="Toggle replace (Ctrl/⌘+H)">⇄</button>
-      <input id="replace" placeholder="Replace with…" autocomplete="off" />
-      <button class="search-act" id="replaceOne" title="Replace next match">Replace</button>
-      <button class="search-act" id="replaceAll" title="Replace all matches">All</button>
+      <button class="search-toggle" id="allMapsToggle" title="Search across all maps" data-i18n-attr="title:search.allMaps">🌐</button>
+      <button class="search-toggle" id="replaceToggle" title="Toggle replace (Ctrl/⌘+H)" data-i18n-attr="title:search.toggleReplace">⇄</button>
+      <input id="replace" placeholder="Replace with…" data-i18n-attr="placeholder:search.replaceWith" autocomplete="off" />
+      <button class="search-act" id="replaceOne" title="Replace next match" data-i18n="search.replace" data-i18n-attr="title:search.replaceNext">Replace</button>
+      <button class="search-act" id="replaceAll" title="Replace all matches" data-i18n="search.all" data-i18n-attr="title:search.replaceAll">All</button>
     </div>
     <span class="tb-sep"></span>
     <div class="tb-group">
-      <button class="tb" id="searchBtn" title="Search">⌕</button>
-      <button class="tb tb-sec" id="varsBtn" title="Map variables - set {{placeholder}} defaults">{ }</button>
-      <button class="tb" id="themeBtn" title="Theme">◐</button>
-      <button class="tb tb-sec" id="prefsBtn" title="Preferences - what this browser remembers">⚙</button>
-      <button class="tb tb-sec" id="menuExport" title="Export">⤓</button>
-      <button class="tb tb-sec" id="focusBtn" title="Focus mode (Esc to exit)">⛶</button>
-      <button class="tb tb-sec" id="outlineBtn" title="Show the map outline (tree panel)">▤</button>
-      <button class="tb tb-sec" id="tabsBtn" title="Tabbed workspace - open several maps at once">▭</button>
-      <button class="tb donate-btn tb-sec" id="donateBtn" title="Support MindSpark">♥</button>
-      <button class="tb tb-more" id="moreBtn" title="More actions" aria-label="More actions">⋯</button>
+      <button class="tb" id="searchBtn" title="Search" data-i18n-attr="title:search.open">⌕</button>
+      <button class="tb tb-sec" id="varsBtn" title="Map variables - set {{placeholder}} defaults" data-i18n-attr="title:vars.hint">{ }</button>
+      <button class="tb" id="themeBtn" title="Theme" data-i18n-attr="title:theme.open">◐</button>
+      <button class="tb tb-sec" id="prefsBtn" title="Preferences - what this browser remembers" data-i18n-attr="title:prefs.hint">⚙</button>
+      <button class="tb tb-sec" id="menuExport" title="Export" data-i18n-attr="title:export.open">⤓</button>
+      <button class="tb tb-sec" id="focusBtn" title="Focus mode (Esc to exit)" data-i18n-attr="title:focus.hint">⛶</button>
+      <button class="tb tb-sec" id="outlineBtn" title="Show the map outline (tree panel)" data-i18n-attr="title:outline.hint">▤</button>
+      <button class="tb tb-sec" id="tabsBtn" title="Tabbed workspace - open several maps at once" data-i18n-attr="title:tabs.hint">▭</button>
+      <button class="tb donate-btn tb-sec" id="donateBtn" title="Support MindSpark" data-i18n-attr="title:donate.support">♥</button>
+      <button class="tb tb-more" id="moreBtn" title="More actions" aria-label="More actions" data-i18n-attr="title:common.moreActions;aria-label:common.moreActions">⋯</button>
     </div>
   </div>
 
@@ -86,16 +87,16 @@
         <path d="M32 16 L36 28 L48 32 L36 36 L32 48 L28 36 L16 32 L28 28 Z" fill="#fff" opacity=".95"/>
       </svg>
       <h1>Mind<span>Spark</span></h1>
-      <button class="tb" id="newMap" title="New mind map" aria-label="New mind map">＋</button>
-      <button class="tb" id="toggleSide" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+      <button class="tb" id="newMap" title="New mind map" aria-label="New mind map" data-i18n-attr="title:map.newMind;aria-label:map.newMind">＋</button>
+      <button class="tb" id="toggleSide" title="Toggle sidebar" aria-label="Toggle sidebar" data-i18n-attr="title:sidebar.toggle;aria-label:sidebar.toggle">☰</button>
     </div>
     <div class="side-tabs">
-      <button class="side-tab active" id="sideTabMaps" title="Your maps">🗺 Maps</button>
-      <button class="side-tab" id="sideTabTpls" title="Start from a template">✦ Templates</button>
+      <button class="side-tab active" id="sideTabMaps" title="Your maps" data-i18n="maps.tab" data-i18n-attr="title:maps.yours">🗺 Maps</button>
+      <button class="side-tab" id="sideTabTpls" title="Start from a template" data-i18n="templates.tab" data-i18n-attr="title:templates.start">✦ Templates</button>
     </div>
     <div class="side-pane active" id="sidePaneMaps">
       <div class="side-scroll">
-        <div class="side-label">Your maps</div>
+        <div class="side-label" data-i18n="maps.yours">Your maps</div>
         <div id="mapList"></div>
       </div>
     </div>
@@ -103,21 +104,21 @@
       <div class="side-scroll" id="tplList"></div>
     </div>
     <div class="side-foot">
-      Open source · <b>no limits</b>
+      <span data-i18n="footer.openSource">Open source · </span><b data-i18n="footer.noLimits">no limits</b>
       <div class="side-links">
-        <a id="ghRepoLink" href="#" target="_blank" rel="noopener" title="View source on GitHub">
+        <a id="ghRepoLink" href="#" target="_blank" rel="noopener" title="View source on GitHub" data-i18n-attr="title:github.viewSource">
           <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.55v-2.08c-3.2.69-3.87-1.36-3.87-1.36-.52-1.34-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.18 1.18a11.04 11.04 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.78 1.05.78 2.12v3.14c0 .31.21.66.79.55C20.21 21.39 23.5 17.08 23.5 12 23.5 5.65 18.35.5 12 .5Z"/></svg>
           <span>GitHub</span>
-          <span id="ghStars" class="gh-stars" hidden title="GitHub stars">☆ --</span>
+          <span id="ghStars" class="gh-stars" hidden title="GitHub stars" data-i18n-attr="title:github.starsLabel">☆ --</span>
         </a>
-        <a id="ghIssueLink" href="#" target="_blank" rel="noopener" title="Report an issue">
-          <span class="li-ic">🐞</span><span>Report bug</span>
+        <a id="ghIssueLink" href="#" target="_blank" rel="noopener" title="Report an issue" data-i18n-attr="title:github.reportIssue">
+          <span class="li-ic">🐞</span><span data-i18n="github.reportBug">Report bug</span>
         </a>
-        <a id="gptLink" href="https://chatgpt.com/g/g-6a3a81242f748191ab1b7cff99a21619-mindspark-mind-map-for-everyone" target="_blank" rel="noopener" title="Make maps with the MindSpark GPT">
+        <a id="gptLink" href="https://chatgpt.com/g/g-6a3a81242f748191ab1b7cff99a21619-mindspark-mind-map-for-everyone" target="_blank" rel="noopener" title="Make maps with the MindSpark GPT" data-i18n-attr="title:gpt.hint">
           <span class="li-ic">🤖</span><span>MindSpark GPT</span>
         </a>
-        <a id="memoryStudioLink" href="https://huggingface.co/spaces/prasadpatil25/memory-studio" target="_blank" rel="noopener" title="Memory Studio: turn numbers, words and lists into images that stick. A separate app that runs on Hugging Face.">
-          <span class="li-ic">🧠</span><span class="li-lbl">Mapped it? Now memorize it</span>
+        <a id="memoryStudioLink" href="https://huggingface.co/spaces/prasadpatil25/memory-studio" target="_blank" rel="noopener" title="Memory Studio: turn numbers, words and lists into images that stick. A separate app that runs on Hugging Face." data-i18n-attr="title:memoryStudio.hint">
+          <span class="li-ic">🧠</span><span class="li-lbl" data-i18n="memoryStudio.label">Mapped it? Now memorize it</span>
         </a>
       </div>
       <div class="qotd-sep" role="separator" aria-hidden="true"></div>
@@ -126,23 +127,23 @@
         <div class="qotd-author"></div>
         <div class="qotd-word" hidden></div>
         <div class="qotd-worddef" hidden></div>
-        <button class="qotd-refresh" id="qotdRefresh" title="New" aria-label="New">↻</button>
+        <button class="qotd-refresh" id="qotdRefresh" title="New" aria-label="New" data-i18n-attr="title:qotd.new;aria-label:qotd.new">↻</button>
       </div>
     </div>
-    <div class="side-rail"><button class="tb" id="railToggle" title="Open sidebar">☰</button></div>
-    <div class="side-resize" id="sideResize" title="Drag to resize"></div>
+    <div class="side-rail"><button class="tb" id="railToggle" title="Open sidebar" data-i18n-attr="title:sidebar.open">☰</button></div>
+    <div class="side-resize" id="sideResize" title="Drag to resize" data-i18n-attr="title:common.dragResize"></div>
   </aside>
 
   <div class="stage" id="stage">
-    <div id="viewport" role="tree" aria-label="Mind map">
+    <div id="viewport" role="tree" aria-label="Mind map" data-i18n-attr="aria-label:map.accessibleName">
       <svg id="edges" aria-hidden="true"></svg>
     </div>
 
     <div class="empty" id="empty" style="display:none">
       <div class="e-card">
-        <h2>A blank canvas</h2>
-        <p>Create your first mind map and start branching ideas. Everything saves automatically.</p>
-        <button class="tb wide primary" id="emptyNew" style="margin:0 auto;height:42px">＋ Create a map</button>
+        <h2 data-i18n="empty.title">A blank canvas</h2>
+        <p data-i18n="empty.body">Create your first mind map and start branching ideas. Everything saves automatically.</p>
+        <button class="tb wide primary" id="emptyNew" style="margin:0 auto;height:42px" data-i18n="empty.create">＋ Create a map</button>
       </div>
     </div>
 
@@ -153,29 +154,29 @@
 
   <div class="statusbar" id="statusBar">
     <div class="hint" id="hint">
-      <button class="close" id="hintClose">×</button>
-      <span class="hint-text"><b>Tab</b> child · <b>Enter</b> sibling · <b>↑↓←→</b> navigate · <b>F2</b>/dbl-click edit · <b>L</b> link · <b>Del</b> remove · <b>?</b> all shortcuts</span>
+      <button class="close" id="hintClose" aria-label="Close" data-i18n-attr="aria-label:common.close">×</button>
+      <span class="hint-text"><b>Tab</b><span data-i18n="shortcut.child"> child · </span><b>Enter</b><span data-i18n="shortcut.sibling"> sibling · </span><b>↑↓←→</b><span data-i18n="shortcut.navigate"> navigate · </span><b>F2</b><span data-i18n="shortcut.edit">/dbl-click edit · </span><b>L</b><span data-i18n="shortcut.link"> link · </span><b>Del</b><span data-i18n="shortcut.remove"> remove · </span><b>?</b><span data-i18n="shortcut.all"> all shortcuts</span></span>
     </div>
     <div class="sb-right">
-      <div class="save-pill" id="savePill"><span class="ring"></span><span id="saveText">Saved</span></div>
-      <div class="token-total" id="tokenTotal" title="Rough estimate of total tokens across all nodes (~4 chars/token)"></div>
+      <div class="save-pill" id="savePill"><span class="ring"></span><span id="saveText" data-i18n="save.saved">Saved</span></div>
+      <div class="token-total" id="tokenTotal" title="Rough estimate of total tokens across all nodes (~4 chars/token)" data-i18n-attr="title:tokens.totalHint"></div>
       <div class="user-pill" id="userPill" style="display:none">
         <img id="userAvatar" alt="" />
         <span id="userInitial" class="user-initial" aria-hidden="true" hidden></span>
         <span id="userName"></span>
-        <button id="userSignOut" title="Sign out">⏻</button>
+        <button id="userSignOut" title="Sign out" data-i18n-attr="title:account.signOut">⏻</button>
       </div>
     </div>
     <div class="overview" id="overview">
-      <div class="minimap" id="minimap" title="Overview - click to jump"></div>
+      <div class="minimap" id="minimap" title="Overview - click to jump" data-i18n-attr="title:overview.hint"></div>
       <div class="zoom-row">
-        <button id="zoomOut" title="Zoom out">－</button>
-        <input type="range" id="zoomSlider" min="10" max="300" step="1" value="100" aria-label="Zoom level" />
-        <button id="zoomIn" title="Zoom in">＋</button>
-        <div class="zoom-val" id="zoomVal" title="Click to set custom zoom %">100%</div>
-        <button id="zoomFit" title="Fit all topics to screen (camera only)">⊡</button>
+        <button id="zoomOut" title="Zoom out" data-i18n-attr="title:zoom.out">－</button>
+        <input type="range" id="zoomSlider" min="10" max="300" step="1" value="100" aria-label="Zoom level" data-i18n-attr="aria-label:zoom.level" />
+        <button id="zoomIn" title="Zoom in" data-i18n-attr="title:zoom.in">＋</button>
+        <div class="zoom-val" id="zoomVal" title="Click to set custom zoom %" data-i18n-attr="title:zoom.custom">100%</div>
+        <button id="zoomFit" title="Fit all topics to screen (camera only)" data-i18n-attr="title:zoom.fit">⊡</button>
       </div>
-      <button class="overview-toggle" id="overviewToggle" title="Collapse overview" aria-label="Collapse overview">▾</button>
+      <button class="overview-toggle" id="overviewToggle" title="Collapse overview" aria-label="Collapse overview" data-i18n-attr="title:overview.collapse;aria-label:overview.collapse">▾</button>
     </div>
   </div>
 </div>
@@ -192,10 +193,10 @@
       <h1>Mind<span>Spark</span></h1>
     </div>
     <div class="login-share-note" id="loginShareNote" style="display:none"></div>
-    <h2>Sign in</h2>
-    <p>Your mind maps are saved as private JSON files in a repository called <code>mindspark-maps</code> on your own account. This app talks to your git host directly - there's no server in between.</p>
+    <h2 data-i18n="login.signIn">Sign in</h2>
+    <p><span data-i18n="login.repoIntroBefore">Your mind maps are saved as private JSON files in a repository called </span><code>mindspark-maps</code><span data-i18n="login.repoIntroAfter"> on your own account. This app talks to your git host directly - there's no server in between.</span></p>
 
-    <div class="forge-tabs" role="tablist" aria-label="Choose your git host">
+    <div class="forge-tabs" role="tablist" aria-label="Choose your git host" data-i18n-attr="aria-label:login.chooseForge">
       <button class="forge-tab is-on" type="button" role="tab" data-forge="github" aria-selected="true">GitHub</button>
       <button class="forge-tab" type="button" role="tab" data-forge="gitea" aria-selected="false">Gitea / Forgejo</button>
       <button class="forge-tab" type="button" role="tab" data-forge="gitlab" aria-selected="false">GitLab</button>
@@ -203,9 +204,9 @@
 
     <div class="forge-pane" data-forge-pane="github">
       <details class="login-repo" id="ghRepoDetails">
-        <summary>Configure repository <code class="repo-current">mindspark-maps</code></summary>
+        <summary><span data-i18n="login.configureRepo">Configure repository </span><code class="repo-current">mindspark-maps</code></summary>
         <input type="text" id="ghRepo" class="instance-input repo-input" placeholder="mindspark-maps"
-               aria-label="Repository" autocomplete="off" spellcheck="false" />
+               aria-label="Repository" data-i18n-attr="aria-label:login.repository" autocomplete="off" spellcheck="false" />
         <div class="login-step-hint">
           Where your maps are stored. <code>mindspark-maps</code> means a private repository of your own,
           created for you on first sign-in. For a shared one enter its full path, e.g.
@@ -279,9 +280,9 @@
       </div>
 
       <details class="login-repo" id="giteaRepoDetails">
-        <summary>Configure repository <code class="repo-current">mindspark-maps</code></summary>
+        <summary><span data-i18n="login.configureRepo">Configure repository </span><code class="repo-current">mindspark-maps</code></summary>
         <input type="text" id="giteaRepo" class="instance-input repo-input" placeholder="mindspark-maps"
-               aria-label="Repository" autocomplete="off" spellcheck="false" />
+               aria-label="Repository" data-i18n-attr="aria-label:login.repository" autocomplete="off" spellcheck="false" />
         <div class="login-step-hint">
           Where your maps are stored. <code>mindspark-maps</code> means a private repository of your own,
           created for you on first sign-in. For a shared one enter its full path, e.g.
@@ -362,9 +363,9 @@
       </div>
 
       <details class="login-repo" id="glRepoDetails">
-        <summary>Configure repository <code class="repo-current">mindspark-maps</code></summary>
+        <summary><span data-i18n="login.configureRepo">Configure repository </span><code class="repo-current">mindspark-maps</code></summary>
         <input type="text" id="glRepo" class="instance-input repo-input" placeholder="mindspark-maps"
-               aria-label="Repository" autocomplete="off" spellcheck="false" />
+               aria-label="Repository" data-i18n-attr="aria-label:login.repository" autocomplete="off" spellcheck="false" />
         <div class="login-step-hint">
           Where your maps are stored. <code>mindspark-maps</code> means a private repository of your own,
           created for you on first sign-in. For a shared one enter its full path, e.g.

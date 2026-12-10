@@ -26,7 +26,7 @@ describe('canvas nodes are a tree to assistive technology', () => {
   });
   test('the viewport is the tree, and the edge drawing is hidden from it', () => {
     const html = read('public/index.html');
-    assert.match(html, /<div id="viewport" role="tree" aria-label="Mind map">/);
+    assert.match(html, /<div id="viewport" role="tree" aria-label="Mind map"[^>]*>/);
     assert.match(html, /<svg id="edges" aria-hidden="true">/);
   });
   test('both the new-element and the reused-element paths of render() set the attributes', () => {
