@@ -13,3 +13,6 @@ public/.nojekyll
 !.dev.vars.example
 .env*
 !.env.example
+
+# Private deployment script: lives in ../MindSpark-dev, never in the repo
+scripts/deploy.sh
