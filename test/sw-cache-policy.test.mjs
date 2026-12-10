@@ -68,7 +68,7 @@ async function resolve(path, { navigate = false, accept = '', location } = {}) {
 
 describe('service worker caching policy', () => {
   describe('network-first - fixed URL, contents change on every deploy', () => {
-    for (const p of ['/index.html', '/app.js', '/templates.js', '/styles.css', '/manifest.webmanifest']) {
+    for (const p of ['/index.html', '/app.js', '/i18n.js', '/templates.js', '/styles.css', '/manifest.webmanifest']) {
       test(`${p} prefers the network over a cached copy`, async () => {
         assert.equal(await resolve(p), 'NETWORK');
       });

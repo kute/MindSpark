@@ -19,7 +19,7 @@ const PUBLIC = join(here, '..', '..', 'public');
 // order there. A tested function may live in any of them, so search all -
 // otherwise splitting a file would break tests that have nothing to do with
 // the split.
-const CLIENT_FILES = ['templates.js', 'app.js'];
+const CLIENT_FILES = ['i18n.js', 'templates.js', 'app.js'];
 
 let _src = null;
 function source() {
@@ -98,6 +98,24 @@ export function extractConst(name) {
     } catch { /* not a complete expression yet - keep going */ }
   }
   throw new Error(`load-app-fns: could not evaluate const ${name}`);
+}
+
+/**
+ * The real t() from public/i18n.js with an empty (or supplied) catalogue.
+ * Tests of English behaviour use it so a migrated call site is exercised
+ * against the shipped fallback and interpolation code, not a stub.
+ */
+export function loadT({ locale = 'en', messages = { 'zh-CN': {} } } = {}) {
+  const fns = loadFns(
+    ['messagePlaceholders', 'samePlaceholders', 'selectPluralMessage', 'interpolateMessage', 'formatNumber', 't'],
+    {
+      I18N_MESSAGES: messages,
+      i18nLocale: locale,
+      I18N_MISSING_WARNED: new Set(),
+      I18N_SHAPE_WARNED: new Set(),
+    },
+  );
+  return fns.t;
 }
 
 /**

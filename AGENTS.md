@@ -54,6 +54,35 @@ new row over a new special case in code. Several have guard tests: for example
 `test/prefs-registry.test.mjs` fails when a `mindspark:` key is written
 anywhere in `app.js` without a `PREFS` row.
 
+## Internationalisation
+
+`public/i18n.js` is a plain same-origin script loaded in `<head>` before the
+deferred `templates.js` and `app.js`. It holds the flat `zh-CN` catalogue, the
+locale resolution and the `Intl` formatters. The shell stays English in the
+markup; the dictionary is the only translated copy.
+
+- Dynamic text: `t('save.saved', 'Saved')`. English stays at the call site, so
+  a missing translation falls back to it and never shows a bare key.
+- Static text and attributes: `data-i18n="save.saved"` and
+  `data-i18n-attr="title:search.hint;aria-label:search.label"`. Rich blocks are
+  marked one leaf at a time; there is no `data-i18n-html`.
+- Keys are stable semantic names. Change the key when placeholder names or
+  meaning change, not only the wording.
+- `t()` returns plain text. Any call site that writes `innerHTML` must keep its
+  existing `escapeHtml()` path.
+- Do not call `t()` while a registry (`PREFS`, `LOOKS`, `BP_TASKS`) is built.
+  Resolve the label when it is rendered.
+- Numbers, dates and relative times use `formatNumber`, `formatDate` and
+  `formatRelativeTime`, which pass the app locale to `Intl`. SVG coordinates,
+  CSS values, JSON and file contents are never localised.
+- UI language is separate from map content. Never rewrite saved map titles,
+  nodes, notes, templates or AI tasks when the locale changes.
+
+`mindspark:lang` accepts `auto`, `en` and `zh-CN` and has a `PREFS` row so
+import, export and reset see it. Add a new browser script to the `SHELL` list in
+`public/sw.js`, bump `CACHE`, and update `CLIENT_FILES` in
+`test/helpers/load-app-fns.mjs` in the real load order.
+
 ## External hosts need a CSP entry
 
 The Content-Security-Policy is what stops injected script from sending a

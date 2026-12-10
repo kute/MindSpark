@@ -6,7 +6,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
-import { loadFns, extractFunction } from './helpers/load-app-fns.mjs';
+import { loadFns, extractFunction, loadT } from './helpers/load-app-fns.mjs';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const APP = read('public/app.js');
@@ -44,7 +44,7 @@ describe('a change of selection is read out', () => {
   } };
   const { selectionAnnouncement } = loadFns(['selectionAnnouncement'], {
     map, childrenOf: id => Object.values(map.nodes).filter(n => n.parent === id).map(n => n.id),
-    nodeTextPlain: t => t.replace(/<[^>]+>/g, ''),
+    nodeTextPlain: t => t.replace(/<[^>]+>/g, ''), t: loadT(),
   });
   test('names the node, its level and its children', () => {
     assert.equal(selectionAnnouncement('a'), 'Budget, level 2, 2 children, collapsed');

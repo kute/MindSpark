@@ -48,7 +48,7 @@ const json = (method, path, body) => fetch(base + path, {
 
 describe('self-hosted server', () => {
   test('serves the shell, the app code and the API (what CI checks with curl)', async () => {
-    for (const p of ['/', '/app.js', '/styles.css', '/api/maps']) {
+    for (const p of ['/', '/app.js', '/i18n.js', '/styles.css', '/api/maps']) {
       const r = await fetch(base + p);
       assert.equal(r.status, 200, p);
     }

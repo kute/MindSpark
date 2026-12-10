@@ -1720,8 +1720,11 @@ function selectionAnnouncement(id){
   const n=map.nodes[id];
   let level=1; for(let p=n.parent, guard=0; p && map.nodes[p] && guard<1000; p=map.nodes[p].parent, guard++) level++;
   const kids=childrenOf(id).length;
-  return (nodeTextPlain(n.text||'')||'Untitled')+', level '+level
-    + (kids ? ', '+kids+(kids===1?' child':' children')+(n.collapsed?', collapsed':'') : '');
+  const name = nodeTextPlain(n.text||'')||'Untitled';
+  const base = t('a11y.node','{name}, level {level}',{name, level});
+  if(!kids) return base;
+  const childPart = t('a11y.children',{one:'{count} child',other:'{count} children'},{count:kids});
+  return base+', '+childPart+(n.collapsed ? t('a11y.collapsed',', collapsed') : '');
 }
 function announceSelection(id){
   const t=selectionAnnouncement(id);
@@ -6392,7 +6395,7 @@ function runGlobalSearch(query){
   const seq=++_globalSearchSeq;
   _globalSearchT=setTimeout(async ()=>{
     const panel=ensureGlobalResults();
-    panel.innerHTML='<div class="gs-status">Searching all maps…</div>';
+    panel.innerHTML='<div class="gs-status">'+escapeHtml(t('search.searchingAll','Searching all maps…'))+'</div>';
     const results=await searchAllMaps(q);
     if(seq!==_globalSearchSeq) return;   // a newer search superseded this one
     renderGlobalResults(results, q);
@@ -6414,7 +6417,7 @@ function ensureGlobalResults(){
 function hideGlobalResults(){ const p=$('#globalResults'); if(p) p.style.display='none'; }
 function renderGlobalResults(results, q){
   const panel=ensureGlobalResults();
-  if(!results.length){ panel.innerHTML=`<div class="gs-status">No matches for “${escapeHtml(q)}”.</div>`; return; }
+  if(!results.length){ panel.innerHTML=`<div class="gs-status">${escapeHtml(t('search.noMatches','No matches for “{query}”.',{query:q}))}</div>`; return; }
   // Group by map
   const byMap={};
   results.forEach(r=>{ (byMap[r.mapId]=byMap[r.mapId]||{title:r.mapTitle, items:[]}).items.push(r); });
@@ -7845,7 +7848,7 @@ function doSearch(q){
     else el.classList.add('dim');
   });
   const cnt=$('#searchCount');
-  if(cnt) cnt.textContent = q ? (searchMatches.length ? `${searchMatches.length} found` : 'none') : '';
+  if(cnt) cnt.textContent = q ? (searchMatches.length ? t('search.found','{count} found',{count:searchMatches.length}) : t('search.none','none')) : '';
 }
 function focusNextMatch(){
   if(!searchMatches.length) return;
@@ -7856,7 +7859,7 @@ function focusNextMatch(){
   el?.classList.add('match-current');
   select(id,false);
   centreOn(id);
-  $('#searchCount').textContent = `${searchPos+1} / ${searchMatches.length}`;
+  $('#searchCount').textContent = t('search.position','{pos} / {total}',{pos:searchPos+1,total:searchMatches.length});
 }
 // Replace in a single node's text, HTML-aware (operates on the plain text, then
 // re-stores; if the node had inline HTML we replace within text nodes only).
@@ -7886,7 +7889,7 @@ function replaceNext(){
   if(searchPos<0) searchPos=0;
   const id=searchMatches[searchPos] || searchMatches[0];
   const c=replaceInNode(id, find, repl);
-  if(c){ pushHistory(); render(); toast(`Replaced ${c} in 1 node`); }
+  if(c){ pushHistory(); render(); toast(t('search.replacedOne','Replaced {count} in 1 node',{count:c})); }
   doSearch(find);            // refresh matches (node may no longer match)
 }
 function replaceAll(){
@@ -7895,7 +7898,7 @@ function replaceAll(){
   let total=0, nodes=0;
   Object.keys(map.nodes).forEach(id=>{ const c=replaceInNode(id, find, repl); if(c){ total+=c; nodes++; } });
   if(total){ pushHistory(); render(); toast(`Replaced ${total} occurrence${total>1?'s':''} in ${nodes} node${nodes>1?'s':''}`); }
-  else toast('No matches to replace');
+  else toast(t('search.noMatchesToReplace','No matches to replace'));
   doSearch(find);
 }
 // Centre the viewport on a node (used by find-next)
@@ -8655,7 +8658,7 @@ function scheduleSave(){
   if(map._cloudEdit){ scheduleCloudSave(); return; }   // shared cloud map saves back to the Durable Object
   const target = map;          // bind THIS map: switching maps before the timer
   _pendingSaveMap = target;    // fires must NOT redirect the write onto another map
-  $('#savePill').classList.add('saving'); $('#saveText').textContent='Saving…';
+  $('#savePill').classList.add('saving'); $('#saveText').textContent=t('save.saving','Saving…');
   clearTimeout(saveTimer);
   // Cloud mode talks to a forge API - debounce longer to stay well under GitHub's 5000 req/h
   const delay = (MODE==='cloud') ? 1500 : 600;
@@ -8689,7 +8692,7 @@ async function _runSave(target){
     await Store.save(target);
     st.fails=0; _saveFailed.delete(target);
     if(_pendingSaveMap===target) _pendingSaveMap=null;
-    if(!st.again){ $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; }
+    if(!st.again){ $('#savePill').classList.remove('saving'); $('#saveText').textContent=t('save.saved','Saved'); }
   }catch(e){
     _saveFailed.add(target);
     $('#savePill').classList.remove('saving');
@@ -8697,24 +8700,24 @@ async function _runSave(target){
       // A conflict is not a hiccup: the map was changed elsewhere and a retry
       // would overwrite that. The store has adopted the server's version, so
       // the user's NEXT save goes through - and they have been told it will.
-      $('#saveText').textContent='Conflict';
+      $('#saveText').textContent=t('save.conflict','Conflict');
       toast(e.message);
     } else if(e && e.tooLarge){
       // Retrying cannot help: the same bytes will be refused again. The edit
       // stays held (and guarded on unload) until the map is made smaller.
-      $('#saveText').textContent='Too large to save';
+      $('#saveText').textContent=t('save.tooLarge','Too large to save');
       toast(e.message);
     } else {
-      $('#saveText').textContent = st.fails ? 'Not saved - retrying' : 'Retrying…';
+      $('#saveText').textContent = st.fails ? t('save.notSavedRetrying','Not saved - retrying') : t('save.retrying','Retrying…');
       // Said once per run of failures, not on every edit made while offline.
       // Cloud mode copied the map to local storage before the network write, so
       // the edit isn't lost there - unless that copy failed too (storage full).
       // The server has no such copy - say so honestly.
       if(!st.fails) toast((MODE==='cloud')
         ? (Store.lastBackupOk===false
-            ? 'Couldn’t sync to '+forgeName()+' just now, and this device has no room left for a backup copy - keep this tab open until it says Saved.'
-            : 'Couldn’t sync to '+forgeName()+' just now - your changes are saved on this device and will retry.')
-        : 'Couldn’t reach the server - retrying in a few seconds. Keep this tab open until it says Saved.');
+            ? t('save.cloudNoRoom','Couldn’t sync to {forge} just now, and this device has no room left for a backup copy - keep this tab open until it says Saved.',{forge:forgeName()})
+            : t('save.cloudOffline','Couldn’t sync to {forge} just now - your changes are saved on this device and will retry.',{forge:forgeName()}))
+        : t('save.serverOffline','Couldn’t reach the server - retrying in a few seconds. Keep this tab open until it says Saved.'));
       st.fails++;
       retry=true;
     }
@@ -11676,7 +11679,7 @@ function buildStandaloneDocument(o){
   // block early. Neither can today; escaping the sequence keeps a future edit
   // from turning that into a parse break.
   const guard=(s,close)=>String(s||'').replace(new RegExp('</'+close,'gi'),'<\\/'+close);
-  const title=opts.title||'Mind map';
+  const title=opts.title||t('export.mindMap','Mind map');
   return '<!doctype html>\n<html'+rootAttrs+'>\n<head>\n'
     +'<meta charset="utf-8">\n'
     +'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -11688,7 +11691,7 @@ function buildStandaloneDocument(o){
     +'</head>\n<body class="standalone-viewer">\n'
     +'<div class="sv-top"><span class="sv-title">'+escapeHtml(title)+'</span></div>\n'
     +(opts.stageHtml||'')+'\n'
-    +'<div class="sv-bar"><button type="button" id="svFit">Fit</button><span>Drag to pan · Scroll or pinch to zoom</span></div>\n'
+    +'<div class="sv-bar"><button type="button" id="svFit">'+escapeHtml(t('sv.fit','Fit'))+'</button><span>'+escapeHtml(t('sv.hint','Drag to pan · Scroll or pinch to zoom'))+'</span></div>\n'
     +'<script>'+guard(opts.viewerJs,'script')+'</script>\n'
     +'</body>\n</html>';
 }
@@ -17199,6 +17202,9 @@ const PREFS = [
   // Appearance - the choices the palette panel and the chrome remember
   { key:'mindspark:theme',             kind:'pref',      section:'Appearance', label:'Colour theme',      show:v=>v||'light (default)' },
   { key:'mindspark:look',              kind:'pref',      section:'Appearance', label:'"I am" look',       show:v=>v||'office (default)' },
+  // The language picker lives in the phase 2 card; the row exists now so an
+  // imported or hand-edited choice is exported, reset and accounted for.
+  { key:'mindspark:lang',              kind:'pref',      section:'Appearance', label:'Interface language', show:v=>v||'auto (follow browser)' },
   { key:'mindspark:uiLayout',          kind:'pref',      section:'Appearance', label:'Interface layout',  show:v=>v||'modern (default)' },
   { key:'mindspark:uiScale',           kind:'pref',      section:'Appearance', label:'Interface scale',   show:v=>v ? Math.round(parseFloat(v)*100)+'%' : 'auto' },
   { key:'mindspark:sideW',             kind:'pref',      section:'Appearance', label:'Sidebar width',     show:v=>v||'default' },
@@ -19166,10 +19172,10 @@ async function _recoverCloudSave(ce){
 }
 async function _doCloudSave(ce, retried){
   const url=sharedApiUrl(ce.id);
-  if(!url){ $('#saveText').textContent='Save failed'; return; }
+  if(!url){ $('#saveText').textContent=t('save.failed','Save failed'); return; }
   const cur=_shareePayload(map);
   const ops=cloudDiff(map._cloudBase||cur, cur);
-  if(!ops.length){ $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; return; }
+  if(!ops.length){ $('#savePill').classList.remove('saving'); $('#saveText').textContent=t('save.saved','Saved'); return; }
   try{
     const r=await _collabFetch(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) });
     if(!r.ok) throw new Error('HTTP '+r.status);
@@ -19179,15 +19185,15 @@ async function _doCloudSave(ce, retried){
     _cloudPollSig = JSON.stringify(res && res.map ? res.map : _shareePayload(map));
     if(res && res.map) _noteCloudRev(r); else _cloudPollRev=null;   // what we hold is that revision
     nudgeCloudPoll();
-    $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved';
+    $('#savePill').classList.remove('saving'); $('#saveText').textContent=t('save.saved','Saved');
   }catch(e){
     if(!retried && /\b403\b/.test(String(e.message))){
       if(await _recoverCloudSave(ce)) return _doCloudSave(map._cloudEdit, true);
-      $('#savePill').classList.remove('saving'); $('#saveText').textContent='Save failed';
+      $('#savePill').classList.remove('saving'); $('#saveText').textContent=t('save.failed','Save failed');
       toast('This shared link is out of sync. Ask the map owner for a fresh edit link.');
       return;
     }
-    $('#savePill').classList.remove('saving'); $('#saveText').textContent='Save failed';
+    $('#savePill').classList.remove('saving'); $('#saveText').textContent=t('save.failed','Save failed');
     toast('Couldn\u2019t save shared map: '+(e.message||e));
   }
 }
@@ -19196,7 +19202,7 @@ function scheduleCloudSave(){
   if(map._opening) return;                    // just opened this shared map - not a user edit
   const cur=_shareePayload(map);
   if(!cloudDiff(map._cloudBase||cur, cur).length) return;   // nothing actually changed - don't flash "Saving…"
-  $('#savePill').classList.add('saving'); $('#saveText').textContent='Saving…';
+  $('#savePill').classList.add('saving'); $('#saveText').textContent=t('save.saving','Saving…');
   clearTimeout(_cloudSaveTimer);
   _cloudSaveTimer=setTimeout(()=>{ _cloudSaveTimer=0; _doCloudSave(ce); }, 1200);
 }
@@ -19643,6 +19649,11 @@ else loadQotd();
 
 
 (async()=>{
+  // The shell ships English text with data-i18n markers; i18n.js holds the
+  // catalogue and the active locale. Deferred scripts run after parsing, so
+  // every marker is present here, before any dynamic interface is built.
+  try{ applyStaticTranslations(); }
+  catch(e){ console.warn('Static translations failed:', e && e.message); }
   // The inline <head> script guesses the auto scale before any page content exists,
   // Re-apply auto-scale now that the DOM is fully laid out. Skip if the pre-paint
   // scale (index.html) already matches what this file's calculation produces -

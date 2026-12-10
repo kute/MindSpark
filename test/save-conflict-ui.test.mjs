@@ -4,7 +4,7 @@
 // So a conflict must be told apart, reported in its own words, and not retried.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { extractFunction, extractConst } from './helpers/load-app-fns.mjs';
+import { extractFunction, extractConst, loadT } from './helpers/load-app-fns.mjs';
 
 function harness({ saveImpl, mode = 'cloud', lastBackupOk }) {
   const el = { savePill: { classList: { add() {}, remove() {} } }, saveText: { textContent: '' } };
@@ -16,7 +16,7 @@ function harness({ saveImpl, mode = 'cloud', lastBackupOk }) {
   const saves = [];
   const Store = { save: async m => { saves.push(m); return saveImpl(m); }, lastBackupOk };
   const map = { id: 'm1' };
-  const api = new Function('$', 'setTimeout', 'clearTimeout', 'toast', 'Store', 'MODE', 'forgeName', 'READONLY',
+  const api = new Function('$', 'setTimeout', 'clearTimeout', 'toast', 'Store', 'MODE', 'forgeName', 'READONLY', '_mapArg', 't',
     `let map = arguments[8]; let saveTimer = null; let _pendingSaveMap = null; let scheduleCloudSave = () => {};
      let _cloudSaveTimer = 0;
      const _saveRuns = new WeakMap(); let _savesInFlight = 0;
@@ -26,7 +26,7 @@ function harness({ saveImpl, mode = 'cloud', lastBackupOk }) {
      ${extractFunction('hasUnsavedWork')}
      ${extractFunction('retryFailedSavesNow')}
      ${extractFunction('dropPendingSaves')}
-     return { scheduleSave, hasUnsavedWork, retryFailedSavesNow, dropPendingSaves };`)($, setTimeout, clearTimeout, m => toasts.push(m), Store, mode, () => 'GitLab', false, map);
+     return { scheduleSave, hasUnsavedWork, retryFailedSavesNow, dropPendingSaves };`)($, setTimeout, clearTimeout, m => toasts.push(m), Store, mode, () => 'GitLab', false, map, loadT());
   return { run: api.scheduleSave, api, timers, toasts, saves, el, map };
 }
 

@@ -5,10 +5,10 @@
 // and that no editor or network surface sneaks back in.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadFns, extractConst } from './helpers/load-app-fns.mjs';
+import { loadFns, extractConst, loadT } from './helpers/load-app-fns.mjs';
 
 const CSP = extractConst('STANDALONE_CSP');
-const fns = loadFns(['buildStandaloneDocument', 'standaloneRootAttrs', 'escapeHtml'], { STANDALONE_CSP: CSP });
+const fns = loadFns(['buildStandaloneDocument', 'standaloneRootAttrs', 'escapeHtml'], { STANDALONE_CSP: CSP, t: loadT() });
 const { buildStandaloneDocument, standaloneRootAttrs } = fns;
 
 const base = {

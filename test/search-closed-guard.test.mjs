@@ -8,7 +8,7 @@
 // an empty field, since closeSearch() is the only path that leaves one behind.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadFns } from './helpers/load-app-fns.mjs';
+import { loadFns, loadT } from './helpers/load-app-fns.mjs';
 
 function harness({ open, texts = ['Machine Learning', 'Supervised learning', 'Neural networks'] }) {
   const cls = () => { const s = new Set(); return { add: (...c) => c.forEach(x => s.add(x)), remove: (...c) => c.forEach(x => s.delete(x)), contains: c => s.has(c), toggle(c, on) { on ? s.add(c) : s.delete(c); }, has: c => s.has(c) }; };
@@ -23,7 +23,7 @@ function harness({ open, texts = ['Machine Learning', 'Supervised learning', 'Ne
   const document = { querySelectorAll: () => nodes, body: { classList: cls() } };
   const fns = loadFns(['doSearch', 'openSearch'], {
     $, document, map, searchMatches: [], searchPos: -1,
-    INLINE_HTML_RE: /<[a-z]/i, nodeTextPlain: s => s,
+    INLINE_HTML_RE: /<[a-z]/i, nodeTextPlain: s => s, t: loadT(),
   });
   return { ...fns, nodes, wrap, search, count };
 }
