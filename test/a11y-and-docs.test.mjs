@@ -77,6 +77,40 @@ describe('the outline dock is a keyboard tree', () => {
   });
 });
 
+describe('the sidebar map list is a keyboard tree', () => {
+  test('the list is a role=tree of treeitems with their level and fold state', () => {
+    const r = extractFunction('sideRowHtml');
+    assert.match(r, /role="treeitem"/);
+    assert.match(r, /aria-level="'\+n\.level/);
+    assert.match(r, /aria-expanded=/);
+    assert.match(r, /aria-selected=/);
+    assert.match(APP, /<ul class="ol-tree side-tree" role="tree" aria-label="Your maps">/);
+    assert.match(APP, /<ul class="ol-sub" role="group">/);
+  });
+  test('it uses the same handler as the outline dock, on the list element', () => {
+    assert.match(APP, /list\.addEventListener\('keydown', sideKeydown\)/);
+    const k = extractFunction('sideKeydown');
+    assert.match(k, /treeKeydown\(e, e\.currentTarget, \{/);
+    assert.match(k, /activate:/);
+  });
+  test('only one row is in the tab order, and folding keeps the tree focusable', () => {
+    assert.match(APP, /tabindex="-1">/);
+    const d = extractFunction('drawSideTree');
+    assert.match(d, /stop\.tabIndex=0/);
+    assert.match(d, /rows\.forEach\(r=>\{ r\.tabIndex=-1; \}\)/);
+  });
+  test('folding keeps aria-expanded in step', () => {
+    const { olSetFolded } = loadFns(['olSetFolded'], {});
+    const classes = new Set();
+    const li = { ...fakeEl(), hasAttribute: k => k === 'aria-expanded', classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } };
+    olSetFolded(li, true);
+    assert.equal(li.attrs['aria-expanded'], 'false');
+    assert.ok(classes.has('collapsed'));
+    olSetFolded(li, false);
+    assert.equal(li.attrs['aria-expanded'], 'true');
+  });
+});
+
 describe('AGENTS.md and SECURITY.md exist and say what the code cites', () => {
   test('every "AGENTS.md rule N" cited in the repo is a rule in AGENTS.md', () => {
     const agents = read('AGENTS.md');
