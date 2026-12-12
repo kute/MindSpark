@@ -16064,17 +16064,21 @@ function olNextRow(li){
 function olPrevRow(li){
   return li.previousElementSibling ? olLastVisible(li.previousElementSibling) : olParentRow(li);
 }
-// The keys of the WAI-ARIA tree pattern. Moving selects the node on the canvas
-// too, as a click on the row does, so the outline can drive the map.
-function olKeydown(e){
+// The keys of the WAI-ARIA tree pattern, over the markup both trees use: a row is
+// `.ol-node`, its children sit in an `.ol-sub` group, the top group is `.ol-tree`.
+// The outline dock and the sidebar's folder tree are the same shape, so they share
+// this walk instead of each owning a copy; what a row MEANS is the four callbacks.
+// `focus` makes a row current (the outline also selects that node on the canvas),
+// `activate` is Enter/Space, `isFolded` and `fold` are the branch state.
+function treeKeydown(e, pane, acts){
   const li=e.target.closest && e.target.closest('.ol-node');
   if(!li || e.target!==li || e.altKey || e.ctrlKey || e.metaKey) return;
-  const pane=e.currentTarget, top=pane.querySelector('.ol-tree');
+  const top=pane.querySelector('.ol-tree');
   const kidsUl=li.querySelector(':scope > .ol-sub');
   const go=to=>{
     if(!to) return;
-    select(to.dataset.id,false); centreOn(to.dataset.id);
-    olMarkSelected(pane, to); to.focus();
+    acts.focus(to);
+    to.focus();
   };
   let handled=true;
   switch(e.key){
@@ -16083,17 +16087,32 @@ function olKeydown(e){
     case 'Home':      go(top && top.firstElementChild); break;
     case 'End':       go(top && top.lastElementChild && olLastVisible(top.lastElementChild)); break;
     case 'ArrowRight':
-      if(kidsUl && li.classList.contains('collapsed')){ _olCollapsed.delete(li.dataset.id); olSetFolded(li, false); }
+      if(kidsUl && acts.isFolded(li)) acts.fold(li, false);
       else if(kidsUl) go(kidsUl.querySelector('.ol-node'));
       break;
     case 'ArrowLeft':
-      if(kidsUl && !li.classList.contains('collapsed')){ _olCollapsed.add(li.dataset.id); olSetFolded(li, true); }
+      if(kidsUl && !acts.isFolded(li)) acts.fold(li, true);
       else go(olParentRow(li));
       break;
-    case 'Enter': case ' ': select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); break;
+    case 'Enter': case ' ': acts.activate(li); break;
     default: handled=false;
   }
   if(handled){ e.preventDefault(); e.stopPropagation(); }
+}
+// The outline's half: a row is a map node, so focusing one selects it on the
+// canvas, and folding is this tab's own view state.
+function olKeydown(e){
+  const pane=e.currentTarget;
+  treeKeydown(e, pane, {
+    isFolded: li => li.classList.contains('collapsed'),
+    fold: (li, folded) => {
+      const id=li.dataset.id;
+      if(folded) _olCollapsed.add(id); else _olCollapsed.delete(id);
+      olSetFolded(li, folded);
+    },
+    focus: li => { select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); },
+    activate: li => { select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); },
+  });
 }
 function renderOutline(){
   const pane=document.getElementById('outlinePane');

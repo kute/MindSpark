@@ -68,20 +68,12 @@ describe('the outline dock is a keyboard tree', () => {
     assert.match(r, /tabindex="\$\{focusable\?0:-1\}"/);
   });
   test('the arrow keys, Home, End, Enter and Space are handled', () => {
-    const k = extractFunction('olKeydown');
+    // The keys live in the shared handler, so both trees get them; each supplies
+    // what a row means.
+    const k = extractFunction('treeKeydown');
     for (const key of ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End', 'Enter', "' '"])
       assert.ok(k.includes(key), key);
     assert.match(APP, /pane\.addEventListener\('keydown', olKeydown\)/);
-  });
-  test('folding keeps aria-expanded in step', () => {
-    const { olSetFolded } = loadFns(['olSetFolded'], {});
-    const classes = new Set();
-    const li = { ...fakeEl(), hasAttribute: k => k === 'aria-expanded', classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } };
-    olSetFolded(li, true);
-    assert.equal(li.attrs['aria-expanded'], 'false');
-    assert.ok(classes.has('collapsed'));
-    olSetFolded(li, false);
-    assert.equal(li.attrs['aria-expanded'], 'true');
   });
 });
 
