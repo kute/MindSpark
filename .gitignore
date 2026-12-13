@@ -16,3 +16,6 @@ public/.nojekyll
 
 # Private deployment script: lives in ../MindSpark-dev, never in the repo
 scripts/deploy.sh
+
+# Local code-index database (codegraph), not part of the project
+.codegraph/
