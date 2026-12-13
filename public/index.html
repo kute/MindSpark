@@ -30,7 +30,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- Loaded as media="print" so it never holds up first paint; boot.js switches it on once it arrives. -->
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=Caveat:wght@500;700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@400;700&family=Fredoka:wght@400;600&family=Oswald:wght@400;600&family=Roboto+Condensed:wght@400;600&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@400;500;700&family=Quicksand:wght@400;600;700&family=Anek+Latin:wght@400..800&display=swap" rel="stylesheet" media="print" id="gfonts">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=Caveat:wght@500;700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@400;700&family=Fredoka:wght@400;600&family=Oswald:wght@400;600&family=Roboto+Condensed:wght@400;600&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@400;500;700&family=Quicksand:wght@400;600;700&family=Anek+Latin:wght@400..800&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap" rel="stylesheet" media="print" id="gfonts">
 <link rel="stylesheet" href="./styles.css">
 <script src="./boot.js"></script>
 </head>
@@ -95,7 +95,7 @@
     </div>
     <div class="side-pane active" id="sidePaneMaps">
       <div class="side-scroll">
-        <div class="side-label">Your maps</div>
+        <div class="side-label side-label-row"><span>Your maps</span><button type="button" class="side-mini" id="newFolder" title="New folder" aria-label="New folder">＋</button></div>
         <div id="mapList"></div>
       </div>
     </div>
@@ -113,8 +113,8 @@
         <a id="ghIssueLink" href="#" target="_blank" rel="noopener" title="Report an issue">
           <span class="li-ic">🐞</span><span>Report bug</span>
         </a>
-        <a id="gptLink" href="https://chatgpt.com/g/g-6a3a81242f748191ab1b7cff99a21619-mindspark-mind-map-for-everyone" target="_blank" rel="noopener" title="Make maps with the MindSpark GPT">
-          <span class="li-ic">🤖</span><span>MindSpark GPT</span>
+        <a id="gptLink" href="https://github.com/prasadpatil25/mindspark-mcp/blob/main/plugin/README.md" target="_blank" rel="noopener" title="Make maps in ChatGPT with the MindSpark plugin">
+          <span class="li-ic">🤖</span><span>MindSpark for ChatGPT</span>
         </a>
         <a id="memoryStudioLink" href="https://huggingface.co/spaces/prasadpatil25/memory-studio" target="_blank" rel="noopener" title="Memory Studio: turn numbers, words and lists into images that stick. A separate app that runs on Hugging Face.">
           <span class="li-ic">🧠</span><span class="li-lbl">Mapped it? Now memorize it</span>

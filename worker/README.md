@@ -78,24 +78,31 @@ token option. Both produce a GitHub token that the app uses identically.
   `mindspark-maps` repository. For tighter, per-repo access, use a GitHub *App*
   instead of an OAuth App (more setup; not required).
 
-## GPT map import (`POST /api/import`) - share-link, no PAT
+## Map import (`POST /api/import`) - share-link, no PAT
+
+This endpoint was built for the MindSpark GPT. ChatGPT retired custom GPTs on
+11 December 2026 and their Actions did not carry over, so ChatGPT users now get
+the same result from the MindSpark plugin for ChatGPT, which runs on the
+no-login server in
+[mindspark-mcp](https://github.com/prasadpatil25/mindspark-mcp/blob/main/plugin/README.md).
+The endpoint still works for any client that has the `IMPORT_TOKEN`.
 
 The worker turns a generated map spec into the same gzip+base64url **`#view=`
 share link** the app's "Copy share link" feature produces. It writes nothing to
 GitHub and needs **no personal access token** - so it works for every user.
 
-Flow: GPT calls `/api/import` -> worker returns `https://<app>/#view=<token>` ->
+Flow: a client calls `/api/import` -> worker returns `https://<app>/#view=<token>` ->
 the user opens it (read-only, no login needed) -> clicks **"Make an editable
 copy"** -> the map is saved into *their own* repo with *their own* token.
 
 Setup:
-1. `wrangler secret put IMPORT_TOKEN` (a random secret; also goes in the GPT Action auth).
+1. `wrangler secret put IMPORT_TOKEN` (a random secret; the client sends it as a Bearer token).
 2. Ensure `ALLOWED_ORIGIN` = your app URL (e.g. https://mindspark.githubpage.workers.dev) -
    it's used to build the link and is likely already set for OAuth.
 3. Deploy: `npx wrangler deploy --config worker/wrangler.toml`.
 
-In the Custom GPT Action: `servers.url` = this worker's URL; Auth = API Key ->
-Bearer -> your `IMPORT_TOKEN`. The endpoint returns `{ id, url }` where `url`
+A client sends `Authorization: Bearer <IMPORT_TOKEN>` to this worker's
+`/api/import`. The endpoint returns `{ id, url }` where `url`
 is the share link.
 
 Note: the whole map travels inside the URL, so very large maps make very long

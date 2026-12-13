@@ -1,5 +1,7 @@
-// MindSpark - GPT map import via read-only share link (no GitHub, no PAT).
-// The worker turns a GPT/structured-output map spec into the SAME gzip+base64url
+// MindSpark - map import via read-only share link (no GitHub, no PAT). Built
+// for the MindSpark GPT, which went with custom GPTs in December 2026; any
+// client with IMPORT_TOKEN can still use it. The worker turns a structured map
+// spec into the SAME gzip+base64url
 // "#view=" token the app's "Copy share link" feature produces, so the generated
 // map opens as a read-only view in any browser. The viewer clicks "Make an
 // editable copy" to save it into THEIR own repo with THEIR token - so this works

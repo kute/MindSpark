@@ -74,7 +74,7 @@ export default {
       return jres(200, { token, exp: Math.floor(Date.now() / 1000) + ttl, id: String(u.id), login: u.login || '' });
     }
 
-    // GPT map import (POST /api/import) - returns a read-only #view= share link.
+    // Map import (POST /api/import) - returns a read-only #view= share link.
     if (url.pathname === '/api/import' && request.method === 'POST') {
       return handleImport(request, env);
     }

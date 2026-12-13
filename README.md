@@ -8,7 +8,7 @@ MindSpark is an open-source **mind-mapping app you actually own** - no accounts,
 
 **▶ Try PAT-only (GitHub Pages, no worker) → [prasadpatil25.github.io/MindSpark](https://prasadpatil25.github.io/MindSpark/)** - same editor on `*.github.io`, sign in with a personal access token only. No OAuth, no live collaboration - ideal for forks and static hosting. Your fork lives at `https://<you>.github.io/MindSpark/`.
 
-**🧠 Make maps by chatting → [MindSpark - Mind Map for Everyone](https://chatgpt.com/g/g-6a3a81242f748191ab1b7cff99a21619-mindspark-mind-map-for-everyone)** - describe a topic and the GPT builds the map, then hands you a link to open and edit it in MindSpark. No account needed to view.
+**🧠 Make maps by chatting → [MindSpark for ChatGPT](https://github.com/prasadpatil25/mindspark-mcp/blob/main/plugin/README.md)** - a ChatGPT plugin: describe a topic or paste notes, and it draws the map in the chat and hands you a link to open and edit it in MindSpark. No account needed.
 
 **🔌 Connect from Claude or ChatGPT via MCP → [mindspark-mcp](https://github.com/prasadpatil25/mindspark-mcp)** - a Model Context Protocol server for MindSpark, with three ways to connect depending on what you need: your own token, per-user GitHub sign-in, or no login at all.
 
@@ -39,7 +39,7 @@ Everything below the "Collaboration" heading needs the optional cloud worker; ev
 - **Rich text & nodes** - bold/italic/underline/strikethrough, highlight & text colour, font size, alignment, bulleted/numbered lists (including multi-line lists inside a single node), links, notes, images, citations, task progress
 - **Color themes** - 10 built in (Light, Dark, Dracula, Catppuccin Light/Dark, Rosé Pine Moon/Dawn, Nord, GitHub Light/Dark), set per node or per map
 - **Undo / redo** (full history) · **search & highlight** · **presentation mode**
-- **Multiple maps** with a clickable sidebar; create, rename, duplicate, delete
+- **Multiple maps** with a clickable sidebar, including **folders** (nested, rename, move, delete; deleting one moves its maps up a level unless you choose to delete them too); create, rename, duplicate, delete maps
 - **Import** JSON, OPML, Markdown, GitMind (`.gmind`) and MindMeister (`.mind`) files
 - **Export** to PNG, PDF, JSON, Markdown/text, Word (`.doc`), Mermaid, a references list, or a prompt
 - **Print without the background** - *Export → Print map* prints the map (or saves it as PDF) on a plain white page with no theme texture
@@ -104,7 +104,7 @@ MindSpark's editor is 100% client-side. The only things that require the optiona
 | **Real-time collaboration** / live merge | ❌ | ❌ | ✅ |
 | **Access control** (named collaborators, roles, revoke, link modes) | ❌ | ❌ | ✅ |
 | **Shared-maps sidebar**, "recently opened by" | ❌ | ❌ | ✅ |
-| **GPT map-import** endpoint (`POST /api/import`) | ❌ | ❌ | ✅ *(recipients still open a local `#view=` link)* |
+| **Map-import** endpoint (`POST /api/import`) | ❌ | ❌ | ✅ *(recipients still open a local `#view=` link)* |
 
 Notes:
 
@@ -118,17 +118,19 @@ Notes:
 
 Press **`Tab`** to add a child topic and **`Enter`** to add a sibling - the tree auto-arranges into a balanced layout as you go. New sign-ins start with the **“ML - Overview (Demo)”** sample above so there's something to explore right away.
 
-## Make maps with AI - the MindSpark GPT
+## Make maps with AI - MindSpark for ChatGPT
 
-**[MindSpark - Mind Map for Everyone](https://chatgpt.com/g/g-6a3a81242f748191ab1b7cff99a21619-mindspark-mind-map-for-everyone)** is a Custom GPT that builds maps for you. Describe a topic, outline, or paste some notes - it generates a structured map (branches, bullets, sticky notes, checklists, citations) and returns a link.
+**[MindSpark for ChatGPT](https://github.com/prasadpatil25/mindspark-mcp/blob/main/plugin/README.md)** is a ChatGPT plugin that builds maps for you. Describe a topic, share an outline, or paste some notes: it draws the map right in the conversation, with branches you can fold, and returns a link.
 
 The link opens the map **read-only** in MindSpark (no account needed to view). Click **"Make an editable copy"** to save it into your own workspace - your repo, your token, nothing stored on anyone else's server.
 
-**How it works:** the GPT calls a small endpoint, `POST /api/import`, which turns the map spec into the same gzip-encoded `#view=` share link the *Copy share link* feature produces. No personal access token and no repo writes are involved, so it works for every user. The endpoint lives in the optional Cloudflare Worker under [`worker/`](worker/) - see [`worker/README.md`](worker/README.md) to self-host it, along with the OpenAPI Action schema and map JSON schema for wiring up your own Custom GPT.
+**How it works:** the plugin pairs a map-making skill with the no-login MCP server from [mindspark-mcp](https://github.com/prasadpatil25/mindspark-mcp). The server turns an outline into the same gzip-encoded `#view=` share link the *Copy share link* feature produces, so the whole map travels in the link. No sign-in, no personal access token and no repo writes are involved, so it works for everyone.
+
+It replaces the MindSpark GPT: ChatGPT retired custom GPTs on 11 December 2026, and a GPT's Actions did not carry over to plugins. The `POST /api/import` endpoint that GPT called is still in the optional worker for any client that wants it - see [`worker/README.md`](worker/README.md).
 
 ## Or connect via MCP
 
-**[mindspark-mcp](https://github.com/prasadpatil25/mindspark-mcp)** is a separate, standalone [Model Context Protocol](https://modelcontextprotocol.io) server for MindSpark - same underlying idea as the GPT above (an AI assistant that creates and shows you maps), but usable from Claude Desktop, Claude Code, ChatGPT (via the Apps SDK), or any other MCP-compatible client, with real tools to create, read, edit, and visually render maps directly in the conversation.
+**[mindspark-mcp](https://github.com/prasadpatil25/mindspark-mcp)** is a separate, standalone [Model Context Protocol](https://modelcontextprotocol.io) server for MindSpark - the same server the ChatGPT plugin above uses (an AI assistant that creates and shows you maps), and also usable from Claude Desktop, Claude Code, ChatGPT (via the Apps SDK), or any other MCP-compatible client, with real tools to create, read, edit, and visually render maps directly in the conversation.
 
 Three deployment modes, matching different needs:
 
@@ -170,6 +172,7 @@ All optional, set as environment variables:
 | `ACCESS_TOKEN` | *(none)*            | Require a token. Open `http://host:port/?token=<it>` once per browser (it becomes a cookie), or send `Authorization: Bearer <it>` |
 | `ALLOWED_HOSTS` | *(none)*           | Extra host names to answer to, comma-separated - e.g. `maps.example.com` behind a reverse proxy. Loopback names and IP addresses always work |
 | `MAX_BODY_MB` | `32`                 | Largest map a save may send. Bigger saves are refused with a clear message, not dropped |
+| `VERSION_WINDOW_SECONDS` | `60`      | Saves this close together update one version in a map's history instead of adding one |
 
 ```bash
 PORT=8080 DB_PATH=/var/lib/mindspark/db.sqlite node server.js
@@ -261,7 +264,7 @@ npx wrangler deploy --config worker/wrangler.toml
 npx wrangler secret put GITHUB_CLIENT_ID   --config worker/wrangler.toml
 npx wrangler secret put GITHUB_CLIENT_SECRET --config worker/wrangler.toml
 npx wrangler secret put AUTH_SECRET        --config worker/wrangler.toml   # required for identity-based access control
-# npx wrangler secret put IMPORT_TOKEN     --config worker/wrangler.toml   # only if using the GPT /api/import flow
+# npx wrangler secret put IMPORT_TOKEN     --config worker/wrangler.toml   # only if using the /api/import map-import endpoint
 ```
 
 Then set `GH_OAUTH.workerUrl` (and `clientId`) in `public/app.js` to your worker's URL - it is honoured only off-`github.io` (host gate `public/app.js:11534`). If you skip the worker entirely and leave `GH_OAUTH` blank, only the token login shows and collaboration is hidden - everything else keeps working. See [`worker/README.md`](worker/README.md) for the OAuth App setup and the GPT Action schema.
@@ -314,11 +317,14 @@ A plain REST API - build other clients, scripts, or integrations on top of it.
 
 | Method   | Path             | Description                          |
 |----------|------------------|--------------------------------------|
-| `GET`    | `/api/maps`      | List all maps (id, title, color)     |
+| `GET`    | `/api/maps`      | List all maps (id, title, color, pinned, folderId) |
 | `GET`    | `/api/maps/:id`  | Get one full map (nodes + structure) |
 | `POST`   | `/api/maps`      | Create a map (body = map JSON)       |
 | `PUT`    | `/api/maps/:id`  | Update / upsert a map                |
 | `DELETE` | `/api/maps/:id`  | Delete a map                         |
+| `GET`    | `/api/folders`   | List folders (id, name, parentId)    |
+| `POST`   | `/api/folders`   | Create, rename or move a folder      |
+| `DELETE` | `/api/folders/:id` | Delete a folder. Its maps and child folders move up one level; `?deleteMaps=1` deletes the maps filed in it instead |
 | `GET`    | `/healthz`       | Health check                         |
 
 The collaboration worker exposes a separate `/api/collab/*` surface (shared-map read/write, access-control list, link modes) plus `/api/session` (mint a signed identity) and `/api/import` (GPT map import). Those are documented in [`worker/README.md`](worker/README.md).
@@ -361,9 +367,9 @@ mindspark/
 │   ├── collab-do.js       # CollabRoom Durable Object (shared + live maps)
 │   ├── collab-http.js     # shared-map HTTP API + access-control routing (pure)
 │   ├── auth-core.js       # JWT mint/verify + authorization decisions (pure)
-│   ├── import-core.js     # builds the #view= share link from a map spec (GPT import)
+│   ├── import-core.js     # builds the #view= share link from a map spec (/api/import)
 │   ├── wrangler.toml      # worker config + secrets documentation
-│   └── README.md          # worker deploy guide + GPT Action/JSON schemas
+│   └── README.md          # worker deploy guide + map-import endpoint
 ├── .github/               # issue forms, PR template, Pages deploy workflow
 ├── docs/                  # screenshots / gifs used in this README
 └── data/                  # created at runtime - your SQLite database

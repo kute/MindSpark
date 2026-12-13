@@ -42,6 +42,14 @@
 // already relative; these were the only absolute ones, and they made such an
 // instance boot in cloud mode with a working backend underneath.
 const appUrl = path => new URL(path, document.baseURI).href;
+// Whether a request body may be sent keepalive, so it finishes after the page
+// has gone. Browsers cap keepalive bodies at 64 KB. A string is at least as many
+// bytes as it has characters, so anything that long is out without building a
+// Blob of it; only a body in between is measured.
+function fitsKeepalive(body){
+  if(typeof body!=='string' || body.length>=60000) return false;
+  return body.length*3 < 60000 || new Blob([body]).size < 60000;
+}
 function serverTooLargeError(size, limit){
   const mb=n=>(n/1048576).toFixed(n<10*1048576 ? 1 : 0)+' MB';
   const e=new Error('This map is '+mb(size)+', more than this server accepts'+(limit ? ' ('+mb(limit)+')' : '')
@@ -55,7 +63,9 @@ const ServerStore = {
     if(!r.ok){ const e=new Error(r.status); e.status=r.status; try{ e.body=await r.json(); }catch(_){} throw e; }
     return r.status===204?null:r.json();
   },
-  async list(){ try{ return await this._j('api/maps'); }catch(e){ return []; } },
+  // Throws when the server cannot answer: an empty list is a fact about the
+  // user's maps, and boot creates a first map on it (see _proceedBoot).
+  async list(){ return this._j('api/maps'); },
   // The server's revision of each map this tab has read or written (its ETag).
   // A save names it (If-Match), so a save from a tab that missed a change made
   // elsewhere - another tab, another person on the same server - is refused
@@ -88,7 +98,7 @@ const ServerStore = {
     const body=JSON.stringify(map);
     // keepalive lets a save started as the page closes finish anyway. Browsers
     // cap such a request at 64 KB, so a bigger map relies on the unload prompt.
-    const keepalive = body.length*3 < 60000 || new Blob([body]).size < 60000;
+    const keepalive = fitsKeepalive(body);
     const headers={'Content-Type':'application/json'};
     if(this._rev.has(map.id)) headers['If-Match']='"'+this._rev.get(map.id)+'"';
     const opt={method:'PUT',headers,body,keepalive};
@@ -112,7 +122,46 @@ const ServerStore = {
       throw e;
     }
   },
-  async remove(id){ this._rev.delete(id); try{ await this._j('api/maps/'+id,{method:'DELETE'}); }catch(e){ console.warn('map delete failed on the server; it is gone locally but may still exist remotely:', e.message); } },
+  // Thrown, not swallowed: the row menu reports a failed delete, and the map
+  // stays listed with its revision, as it still is on the server.
+  async remove(id){
+    try{ await this._j('api/maps/'+encodeURIComponent(id),{method:'DELETE'}); }
+    catch(e){
+      console.warn('map delete failed on the server:', e && e.message);
+      throw new Error(e && e.status ? 'the server answered HTTP '+e.status : 'the server could not be reached');
+    }
+    this._rev.delete(id);
+  },
+  // Folders, matching CloudStore's shape. The server does the moving: deleting a
+  // folder re-files its maps (and child folders) up a level in the same
+  // transaction that removes the row, so nothing is left half-moved and there is
+  // no tombstone to resolve later as there is in cloud mode.
+  // Throws when the server cannot answer, like list(): an empty folder list is a
+  // fact about the user's maps, and drawing every map at the top level on a
+  // hiccup would say something false about their collection.
+  async listFolders(){ return this._j('api/folders'); },
+  async saveFolder(folder){
+    if(!folder || !folder.id) throw new Error('A folder needs an id');
+    // The same check both stores use, over the server's list. The server refuses
+    // the same moves, so this only decides who says it first.
+    const problem=folderMoveError(await this.listFolders(), folder.id, folder.parentId || null);
+    if(problem) throw new Error(problem);
+    await this._j('api/folders',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({id:folder.id, name:folder.name, parentId:folder.parentId || null, updated:Date.now()})});
+    return folder;
+  },
+  // Returns how many maps went with it (0 unless `deleteMaps`). A folder another
+  // tab already deleted is not an error here either, so both stores answer the
+  // same thing to the same click.
+  async removeFolder(id, opts={}){
+    try{
+      const r=await this._j('api/folders/'+encodeURIComponent(id)+(opts.deleteMaps ? '?deleteMaps=1' : ''),{method:'DELETE'});
+      return (r && r.deleted) || 0;
+    }catch(e){
+      if(e && e.status===404) return 0;
+      throw e;
+    }
+  },
   // Version history (SQLite-backed snapshots)
   async history(id){ try{ return await this._j('api/maps/'+id+'/versions'); }catch(e){ return []; } },
   async version(id, ref){ try{ return await this._j('api/maps/'+id+'/versions/'+ref); }catch(e){ return null; } }
@@ -187,6 +236,8 @@ const FORGES = {
     // split, so the two targets are asked for separately.
     writeUrl(r, path){ return this.contentsUrl(r, path); },
     treeUrl(r, path){ return this.contentsUrl(r, path); },
+    // The contents listing comes whole, in one answer (GitHub stops at 1,000 entries).
+    treeNextUrl(){ return null; },
     treeFiles(json){ return (json||[]).filter(f=>f.type==='file').map(f=>f.name); },
     commitsUrl(r, path, limit){ return `${this.repoUrl(r)}/commits?path=${path}&${this.commitsLimitParam}=${limit}`; },
     parseCommits(json){
@@ -279,6 +330,8 @@ const FORGES = {
     // split, so the two targets are asked for separately.
     writeUrl(r, path){ return this.contentsUrl(r, path); },
     treeUrl(r, path){ return this.contentsUrl(r, path); },
+    // The contents listing comes whole, in one answer (GitHub stops at 1,000 entries).
+    treeNextUrl(){ return null; },
     treeFiles(json){ return (json||[]).filter(f=>f.type==='file').map(f=>f.name); },
     commitsUrl(r, path, limit){ return `${this.repoUrl(r)}/commits?path=${path}&${this.commitsLimitParam}=${limit}`; },
     parseCommits(json){
@@ -369,6 +422,13 @@ const FORGES = {
     writeUrl(r, path){ return `${this._project(r)}/repository/files/${encodeURIComponent(path)}`; },
     treeUrl(r, path){
       return `${this._project(r)}/repository/tree?path=${encodeURIComponent(path)}&ref=${encodeURIComponent(r.branch)}&per_page=100`;
+    },
+    // A page holds at most 100 entries; X-Next-Page names the next one and is
+    // empty on the last. Reading only the first page hid every map past the
+    // hundredth from orphan recovery.
+    treeNextUrl(url, res){
+      const next=res && res.headers && res.headers.get('X-Next-Page');
+      return next ? url.replace(/&page=\d+$/, '')+'&page='+encodeURIComponent(next) : null;
     },
     // GitLab calls a file a "blob"; `tree` is a subdirectory.
     treeFiles(json){ return (json||[]).filter(f=>f.type==='blob').map(f=>f.name); },
@@ -473,6 +533,33 @@ function cspConnectSrc(){
   const m=(el.getAttribute('content')||'').match(/connect-src ([^;]+)/);
   return m ? m[1].trim().split(/\s+/) : null;
 }
+// Why a browser refused a request. A no-cors fetch settles whenever any
+// response comes back, and rejects only when none did, which is the one
+// browser-level difference between "this origin may not read the answer" (CORS)
+// and "this origin cannot reach the host at all" (DNS, firewall, VPN, proxy).
+// The timeout is not cosmetic: behind a firewall that drops packets silently the
+// /user request has already waited out the browser's connection timeout, and an
+// uncapped probe would make the user wait that long a second time. A probe that
+// times out reads as "no connection", which is the right answer for that case.
+async function forgeHostResponds(url, timeoutMs=5000){
+  try{ await fetch(url, {mode:'no-cors', cache:'no-store', signal: AbortSignal.timeout(timeoutMs)}); return true; }
+  catch(e){ return false; }
+}
+// The error for a sign-in request that produced no readable answer. The two
+// causes need different fixes, so they never share one sentence: `answered`
+// says the host replied and the page may not read it. Only the no-connection
+// branch appends a forge's `unreachableHint`, which is advice for whoever runs
+// the deployment rather than for every reader. No forge carries one today: the
+// only setting it could name arrives with the API proxy.
+function signInFailure(forge, host, origin, answered){
+  if(answered){
+    return new Error(host+' answered, but the browser would not let this page read the response: that host does not send CORS headers allowing '+origin+'. '
+      + 'A self-hosted instance needs CORS enabled in its own settings. GitHub allows every origin, so there a proxy or a header rewrite between the two is the usual cause.');
+  }
+  return new Error('The browser could not open a connection to '+host+' at all. That is DNS, a firewall, a VPN or a blocking proxy, not a MindSpark setting.'
+    + (forge && forge.unreachableHint ? ' '+forge.unreachableHint : ''));
+}
+
 function cspAllowsInstance(instance){
   let origin; try{ origin=new URL(instance).origin; }catch(e){ return false; }
   const list=cspConnectSrc();
@@ -492,6 +579,175 @@ const INDEX_STAMP_MS = 10*60*1000;
 
 const BACKUP_KEEP = 20;     // local map backups kept besides unsynced ones (CloudStore._putBackup)
 function isQuotaError(e){ return !!(e && (e.name==='QuotaExceededError' || e.name==='NS_ERROR_DOM_QUOTA_REACHED' || e.code===22 || e.code===1014)); }
+// How long a refused token refresh waits for another tab's refresh to land
+// before deciding the session is over (CloudStore._refresh).
+const REFRESH_RACE_MS=1500;
+// Pages of a folder listing read at most (CloudStore._listMapFiles): 100 x 100
+// map files, and a stop should a forge keep naming a next page.
+const TREE_PAGE_LIMIT=100;
+// ---- folders ---------------------------------------------------------------
+// Folders live in their own file, `_folders.json`, one row per folder:
+// {id, name, parentId, updated} and `deletedAt` once the folder is deleted, which
+// makes the row a tombstone. The id is what a map's `folderId` names, so moving a
+// folder never touches a map file.
+//
+// Merging two copies is per id. A tombstone wins whatever the clocks say, the
+// same rule map tombstones use and for the same reason: a delete must be final,
+// not a race the faster clock wins. `updated` then only decides between two live
+// rows (a rename racing a move), where a skewed clock costs at most a rename. A
+// tombstone keeps its `parentId`, which is how maps inside a deleted folder still
+// have somewhere to be shown (see folderTree()).
+function mergeFolders(mine, theirs){
+  const byId=new Map();
+  for(const f of (theirs||[])) if(f && f.id) byId.set(f.id, f);
+  for(const f of (mine||[])){
+    if(!f || !f.id) continue;
+    const other=byId.get(f.id);
+    if(!other){ byId.set(f.id, f); continue; }
+    if(!!f.deletedAt !== !!other.deletedAt) byId.set(f.id, f.deletedAt ? f : other);
+    else if(!f.deletedAt && (f.updated||0) > (other.updated||0)) byId.set(f.id, f);
+  }
+  return [...byId.values()];
+}
+// The order of any list of maps in the UI: pinned first, then most recently
+// updated. One comparator, because the sidebar, the quick menu and the folder tree
+// must not disagree about the order of the same rows.
+function mapOrder(a,b){ return (b.pinned?1:0)-(a.pinned?1:0) || (b.updated||0)-(a.updated||0); }
+// How many levels the sidebar nests, counting a folder at the top as level 1.
+// Ten is already more than a map list can show without becoming a maze, and
+// nobody builds one on purpose.
+const MAX_FOLDER_DEPTH = 10;
+// One index over the folder rows, built once per question. Everything that has to
+// agree about a chain reads it:
+//   `live`          id -> row, for the folders that are not tombstones
+//   `walk(id)`      the stored links above `id`, nearest first, with `loop` set
+//                   when a link repeats and `liveLevels` counting the live rows
+//   `above(id)`     the nearest live folder above `id`, or null: a loop means no
+//                   link in the chain can be trusted, and a chain that would nest
+//                   past MAX_FOLDER_DEPTH is drawn flat
+//   `at(folderId)`  the live folder a MAP is drawn in (folderTree uses this)
+//   `height(id)`    how tall the subtree under `id` is (folderMoveError uses this)
+function folderLookup(folders){
+  const byId=new Map((folders||[]).filter(f=>f && f.id).map(f=>[f.id, f]));
+  const live=new Map([...byId].filter(([,f])=>!f.deletedAt));
+  const walk=id=>{
+    const seen=new Set([id]);
+    const out={ loop:false, ids:[], liveLevels:0 };
+    let cur=(byId.get(id)||{}).parentId;
+    while(cur!=null){
+      if(seen.has(cur)){ out.loop=true; return out; }
+      seen.add(cur);
+      const row=byId.get(cur);
+      if(!row) return out;                  // gone: the chain ends here
+      out.ids.push(cur);
+      if(live.has(cur)) out.liveLevels++;
+      cur=row.parentId;
+    }
+    return out;
+  };
+  const above=id=>{
+    const w=walk(id);
+    if(w.loop || w.liveLevels >= MAX_FOLDER_DEPTH) return null;
+    return w.ids.find(x=>live.has(x)) || null;
+  };
+  // How tall the subtree under `id` is, counting the folder itself. Deleted rows
+  // are not drawn, so they are not counted, and a loop is guarded rather than
+  // trusted: this only has to be a bound for the depth check.
+  const height=id=>{
+    const kids=new Map();
+    for(const f of live.values()){
+      const parentId=f.parentId || null;
+      if(!parentId) continue;
+      if(!kids.has(parentId)) kids.set(parentId, []);
+      kids.get(parentId).push(f.id);
+    }
+    let best=1;
+    const stack=[[id,1]], seen=new Set();
+    while(stack.length){
+      const [at, d]=stack.pop();
+      if(seen.has(at)) continue;
+      seen.add(at);
+      if(d>best) best=d;
+      for(const child of kids.get(at)||[]) stack.push([child, d+1]);
+    }
+    return best;
+  };
+  return { live, walk, above, height, at: folderId => !folderId ? null : (live.has(folderId) ? folderId : above(folderId)) };
+}
+// Why a folder cannot be filed where it was asked to go, or null when it can: it
+// would sit inside itself, or push its own subtree past MAX_FOLDER_DEPTH. A write
+// that can tell should, because the tree can only flatten such a chain when it
+// reads it, and flattening is not what the user asked for. Both stores call this,
+// and server.js runs the same walk for POST /api/folders.
+function folderMoveError(folders, id, parentId){
+  if(parentId==null) return null;
+  if(parentId===id) return 'A folder cannot be filed inside itself.';
+  const look=folderLookup(folders);
+  const w=look.walk(parentId);
+  if(w.loop) return 'That would create a loop between folders.';
+  if(w.ids.includes(id)) return 'That would put the folder inside one of its own subfolders.';
+  // The subtree keeps its shape, so its height counts towards the limit. `walk`
+  // starts above `parentId`, so the parent itself is one more level when it is
+  // drawn (a deleted parent is not: the tree draws the folder in the live one above).
+  const parentLevel=w.liveLevels + (look.live.has(parentId) ? 1 : 0);
+  if(parentLevel + look.height(id) > MAX_FOLDER_DEPTH)
+    return 'That would nest folders more than '+MAX_FOLDER_DEPTH+' levels deep.';
+  return null;
+}
+// The tree the sidebar draws: every live folder nested, each with the maps filed
+// in it, plus the maps filed in none. A map filed into a folder that has since
+// been deleted is drawn in the nearest live folder above it, and a folder whose
+// chain cannot be walked is drawn at the top, so neither can hide a map.
+function folderTree(folders, maps){
+  const look=folderLookup(folders);
+  const nodes=new Map();
+  for(const f of look.live.values()) nodes.set(f.id, { id:f.id, name:f.name||'Folder', updated:f.updated||0, children:[], maps:[] });
+  const roots=[];
+  for(const node of nodes.values()){
+    const parentId=look.above(node.id);
+    if(parentId) nodes.get(parentId).children.push(node); else roots.push(node);
+  }
+  const loose=[];
+  for(const m of (maps||[])){
+    if(!m || !m.id) continue;
+    const target=look.at(m.folderId);
+    if(target) nodes.get(target).maps.push(m); else loose.push(m);
+  }
+  const byName=(a,b)=> String(a.name||'').toLowerCase().localeCompare(String(b.name||'').toLowerCase()) || String(a.id).localeCompare(String(b.id));
+  for(const node of nodes.values()){ node.children.sort(byName); node.maps.sort(mapOrder); }
+  roots.sort(byName); loose.sort(mapOrder);
+  return { folders:roots, maps:loose };
+}
+// The sidebar's rows, ready to draw: folders nested with the maps inside them,
+// then the maps filed in none, each carrying the `aria-level` its treeitem needs
+// and whether it is the open map. A pure function, so the shape (nesting, level,
+// fold, what is hidden) can be checked without a browser; `folderTree()` decides
+// where each row hangs. A collapsed folder still carries its children: the
+// `collapsed` class hides them (display:none, so they leave the accessibility
+// tree too, as `aria-expanded="false"` says), and unfolding in place then has
+// rows to show. Leaving them out made a folder folded at draw time impossible
+// to open again until something else redrew the list.
+function sidebarView(tree, isCollapsed, activeId){
+  const mapNode=(m, level)=>({ kind:'map', id:m.id, level, label:m.title||'Untitled', color:m.color||'#e0613a', pinned:!!m.pinned, active:m.id===activeId, children:[] });
+  const build=(f, level)=>{
+    const hasKids=!!(f.children.length||f.maps.length);
+    return { kind:'folder', id:f.id, level, label:f.name||'Folder', expanded:!hasKids || !isCollapsed(f.id), hasKids,
+      children:f.children.map(c=>build(c, level+1)).concat(f.maps.map(m=>mapNode(m, level+1))) };
+  };
+  return tree.folders.map(f=>build(f, 1)).concat(tree.maps.map(m=>mapNode(m, 1)));
+}
+// The files the store writes by read-merge-write, one row each: `version` names
+// the field holding that file's lock token, `merge(store)` folds in what the
+// forge holds now that we know our copy was stale. A table, because three places
+// care (`_versionOf`, `_setVersion`, and the retry inside `_commitMerged`) and
+// each used to keep its own `if(path==='_index.json')`. A new merged file is a
+// row here and no new branch anywhere. The retry merges in this order, which is
+// what makes a batch that touches several of them deterministic.
+const MERGED_FILES = {
+  '_index.json':   { version:'indexSha',   merge: store => store._mergedIndex() },
+  '_deleted.json': { version:'deletedSha', merge: store => store._mergedDeleted() },
+  '_folders.json': { version:'foldersSha', merge: store => store._mergedFolders() }
+};
 const CloudStore = {
   token:null, user:null, repo:DEFAULT_REPO,
   // Namespace of the target project; null means the signed-in account. Set
@@ -499,6 +755,9 @@ const CloudStore = {
   repoOwner:null,
   shas:{}, indexSha:null, index:[],
   deleted:[], deletedSha:null,
+  // Folder rows as stored, tombstones included: folderTree() needs a tombstone's
+  // parentId to place the maps still filed under it.
+  folders:[], foldersSha:null,
   // Which forge this session is signed in to, and (self-hosted only) where it
   // lives. Both are restored from localStorage by tryInit() before any request
   // is made, because _apiBase() is meaningless without them.
@@ -568,8 +827,19 @@ const CloudStore = {
     }
     return this._refreshing;
   },
+  // Another tab of this browser may have refreshed the session already: tabs
+  // share the stored pair but not _refreshOnce(). Its token is then the one to
+  // use. On GitLab the refresh token rotates, so a grant this tab sends with the
+  // same refresh token is refused, and treating that as an expired session
+  // wiped the pair the other tab had just stored, signing both out.
+  _adoptStoredToken(stale){
+    let t=null; try{ t=localStorage.getItem(this._tokenKey()); }catch(e){}
+    if(!t || t===stale) return false;
+    this.token=t; return true;
+  },
   async _refresh(stale){
     if(this.token!==stale) return true;
+    if(this._adoptStoredToken(stale)) return true;
     let rec=null; try{ rec=JSON.parse(localStorage.getItem(this._refreshKey())||'null'); }catch(e){}
     const o=this.forge.oauth;
     // No refresh token (an access token pasted by hand) and the forge refuses
@@ -588,7 +858,14 @@ const CloudStore = {
     }catch(e){ return false; }                     // offline: nothing is known yet, keep the session
     let d=null; if(r.ok){ try{ d=await r.json(); }catch(e){} }
     if(!d || !d.access_token){
-      if(r.status>=400 && r.status<500) this._sessionExpired();   // the grant itself was refused
+      if(r.status>=400 && r.status<500){
+        // Refused: possibly because another tab spent this refresh token a
+        // moment ago. Its answer may still be on the way, so look twice.
+        if(this._adoptStoredToken(stale)) return true;
+        await new Promise(res=>setTimeout(res, REFRESH_RACE_MS));
+        if(this._adoptStoredToken(stale)) return true;
+        this._sessionExpired();                     // the grant itself was refused
+      }
       return false;
     }
     this.token=d.access_token;
@@ -656,7 +933,9 @@ const CloudStore = {
       // Never swallowed: this is the failure that stops a sign-in, so the cause
       // goes to the console even though the overlay gets the readable version.
       console.warn('Could not reach '+this.forge.label+':', e && e.message ? e.message : e);
-      throw new Error('Could not reach '+(this.instance||this.forge.label)+'. Check the address, that the instance is reachable from this browser, and that it allows cross-origin API requests from '+location.origin+'.');
+      let host=this.instance||this.forge.label, probe='';
+      try{ probe=this._api('/'); host=new URL(probe).host; }catch(_){}
+      throw signInFailure(this.forge, host, location.origin, probe ? await forgeHostResponds(probe) : false);
     }
     if(!r.ok) throw new Error('Invalid '+this.forge.label+' token (HTTP '+r.status+')');
     const u=await r.json();
@@ -683,8 +962,9 @@ const CloudStore = {
       this.token=t; this.sessionExpired=false;
       this.user=await this._verify();
       await this._ensureRepo();
-      await this._loadIndex();
-      await this._loadDeleted();
+      // Three independent files: reading them together saves two round trips on
+      // every start, which is the difference between one wait and three.
+      await Promise.all([this._loadIndex(), this._loadDeleted(), this._loadFolders()]);
       return true;
     }catch(e){
       this.token=null; this.user=null;
@@ -722,8 +1002,7 @@ const CloudStore = {
     else localStorage.removeItem('mindspark:forge:instance');
     this._setItemSafe('mindspark:forge:repo', this.repoTarget());
     await this._ensureRepo();
-    await this._loadIndex();
-    await this._loadDeleted();
+    await Promise.all([this._loadIndex(), this._loadDeleted(), this._loadFolders()]);
     return this.user;
   },
   // The credentials and everything read with them. Which host and project the
@@ -732,6 +1011,7 @@ const CloudStore = {
     this.token=null; this.user=null; this.branch=null;
     this.shas={}; this.indexSha=null; this.index=[];
     this.deleted=[]; this.deletedSha=null;
+    this.folders=[]; this.foldersSha=null;
     localStorage.removeItem(this._tokenKey());
     localStorage.removeItem(this._refreshKey());
   },
@@ -792,24 +1072,25 @@ const CloudStore = {
     try{ json=await res.clone().json(); }catch(e){}
     this.branch=this.forge.defaultBranch(json);
   },
-  // Raw read of _index.json (updates indexSha). Returns [] on 404 or parse error.
-  async _fetchIndexRaw(){
-    const r=await this._fetch(this.forge.contentsUrl(this._ref(), '_index.json'));
-    if(r.status===404){ this.indexSha=null; return []; }
-    if(!r.ok) throw new Error('Could not load index (HTTP '+r.status+')');
-    const data=await r.json(); this.indexSha=this.forge.readVersion(data);
+  // One read for every merged file: its rows, and its lock token recorded through
+  // MERGED_FILES so a writer names the version it read. A 404 and unparseable
+  // content both read as "empty": every repo written before a file existed has no
+  // such file, and a damaged one must not stop the list from loading.
+  async _readMergedFile(path){
+    const r=await this._fetch(this.forge.contentsUrl(this._ref(), path));
+    if(r.status===404){ this._setVersion(path, null); return []; }
+    if(!r.ok) throw new Error('Could not load '+path+' (HTTP '+r.status+')');
+    const data=await r.json(); this._setVersion(path, this.forge.readVersion(data));
     try{ const a=JSON.parse(this._decode(data.content)); return Array.isArray(a)?a:[]; }catch(e){ return []; }
   },
+  async _fetchIndexRaw(){ return this._readMergedFile('_index.json'); },
   async _loadIndex(){ this.index=await this._fetchIndexRaw(); },
   // Tombstones: ids of maps the user explicitly deleted. Persisted so a lingering
   // map file (e.g. a delete whose file-removal failed) is never resurrected.
+  // An unreadable list clears them rather than half-applying one.
   async _loadDeleted(){
-    try{
-      const r=await this._fetch(this.forge.contentsUrl(this._ref(), '_deleted.json'));
-      if(!r.ok){ this.deleted=[]; this.deletedSha=null; return; }
-      const data=await r.json(); this.deletedSha=this.forge.readVersion(data);
-      const a=JSON.parse(this._decode(data.content)); this.deleted=Array.isArray(a)?a:[];
-    }catch(e){ this.deleted=[]; this.deletedSha=null; }
+    try{ this.deleted=await this._readMergedFile('_deleted.json'); }
+    catch(e){ this.deleted=[]; this.deletedSha=null; }
   },
   // Tombstones merge by union: an id deleted anywhere stays deleted everywhere.
   async _mergedDeleted(){
@@ -817,17 +1098,26 @@ const CloudStore = {
     await this._loadDeleted();
     for(const id of mine) if(!this.deleted.includes(id)) this.deleted.push(id);
   },
+  async _fetchFoldersRaw(){ return this._readMergedFile('_folders.json'); },
+  async _loadFolders(){ this.folders=await this._fetchFoldersRaw(); },
+  // Two devices renaming or deleting folders: re-read and merge, so neither one's
+  // write can drop the other's (mergeFolders decides who wins).
+  async _mergedFolders(){
+    let server=[];
+    try{ server=await this._fetchFoldersRaw(); }catch(e){ server=this.folders.slice(); }
+    this.folders=mergeFolders(this.folders, server);
+  },
   // ---- versions ------------------------------------------------------------
   // One lock token per path, kept in the fields the rest of the store already
-  // reads (shas per map, indexSha, deletedSha).
+  // reads (shas per map, and the MERGED_FILES row's field per merged file).
   _versionOf(path){
-    if(path==='_index.json') return this.indexSha;
-    if(path==='_deleted.json') return this.deletedSha;
+    const merged=MERGED_FILES[path];
+    if(merged) return this[merged.version];
     const m=/^maps\/(.+)\.json$/.exec(path); return m ? this.shas[m[1]] : null;
   },
   _setVersion(path, v){
-    if(path==='_index.json'){ this.indexSha=v; return; }
-    if(path==='_deleted.json'){ this.deletedSha=v; return; }
+    const merged=MERGED_FILES[path];
+    if(merged){ this[merged.version]=v; return; }
     const m=/^maps\/(.+)\.json$/.exec(path); if(!m) return;
     if(v==null) delete this.shas[m[1]]; else this.shas[m[1]]=v;
   },
@@ -898,17 +1188,24 @@ const CloudStore = {
         const ce=new Error('This map was changed elsewhere - reload it to see those changes, or keep editing and your next save will overwrite them.');
         ce.conflict=true; throw ce;
       }
-      if(first.some(a=>a.path==='_index.json')) await this._mergedIndex();
-      if(first.some(a=>a.path==='_deleted.json')) await this._mergedDeleted();
+      const touched=new Set(first.map(a=>a.path));
+      for(const path of Object.keys(MERGED_FILES)) if(touched.has(path)) await MERGED_FILES[path].merge(this);
       await this._commitFiles(message, build(fresh), guarded);
     }
   },
   // List map ids present in the maps/ folder.
+  // Every page of it: the forge says where the next one is (treeNextUrl).
   async _listMapFiles(){
-    const r=await this._fetch(this.forge.treeUrl(this._ref(), 'maps'));
-    if(r.status===404) return [];
-    if(!r.ok) throw new Error('Could not list maps (HTTP '+r.status+')');
-    return this.forge.treeFiles(await r.json()).filter(n=>/\.json$/.test(n)).map(n=>n.replace(/\.json$/,''));
+    const names=[];
+    let url=this.forge.treeUrl(this._ref(), 'maps');
+    for(let page=0; url && page<TREE_PAGE_LIMIT; page++){
+      const r=await this._fetch(url);
+      if(r.status===404) return names;
+      if(!r.ok) throw new Error('Could not list maps (HTTP '+r.status+')');
+      names.push(...this.forge.treeFiles(await r.json()));
+      url=this.forge.treeNextUrl(url, r);
+    }
+    return names.filter(n=>/\.json$/.test(n)).map(n=>n.replace(/\.json$/,''));
   },
   // Map files that exist but are absent from the index AND not tombstoned - i.e.
   // maps lost to a damaged/clobbered index. Returns ready-to-restore entries.
@@ -924,7 +1221,10 @@ const CloudStore = {
         if(!r.ok) continue;
         const data=await r.json(); this.shas[id]=this.forge.readVersion(data);
         const m=JSON.parse(this._decode(data.content));
-        const e={id:m.id||id, title:m.title||'(untitled)', color:m.color, updated:m.updated||0}; if(m.pinned) e.pinned=true; out.push(e);
+        const e={id:m.id||id, title:m.title||'(untitled)', color:m.color, updated:m.updated||0};
+        if(m.pinned) e.pinned=true;
+        if(m.folderId) e.folderId=m.folderId;
+        out.push(e);
       }catch(e){}
     }
     return out;
@@ -1014,7 +1314,38 @@ const CloudStore = {
   },
   // public API matching ServerStore
   async list(){ return this.index.slice(); },
-  async get(id){
+  // Tombstones included on purpose: folderTree() walks a deleted folder's parentId
+  // to place the maps still filed under it. Nothing renders this array directly.
+  async listFolders(){ return this.folders.slice(); },
+  // Create, rename or move a folder. One file, one commit: a map names its folder
+  // by id, so no map is rewritten for this and nothing can be left half-moved.
+  async saveFolder(folder){
+    if(!folder || !folder.id) throw new Error('A folder needs an id');
+    // Read before writing: if this folder was deleted on another device while
+    // this tab still showed it, writing its row back would resurrect it, and the
+    // maps filed under it with it. The tombstone is final (mergeFolders).
+    await this._mergedFolders();
+    if(this.folders.some(f=>f.id===folder.id && f.deletedAt)) throw new Error('That folder was deleted on another device.');
+    // Checked against the merged list, not this tab's view: the folder it would
+    // be filed under may be a subfolder that only exists on another device.
+    const problem=folderMoveError(this.folders, folder.id, folder.parentId || null);
+    if(problem) throw new Error(problem);
+    const row={ id:folder.id, name:folder.name || 'Folder', parentId:folder.parentId || null, updated:Date.now() };
+    const i=this.folders.findIndex(f=>f.id===row.id);
+    if(i>=0) this.folders[i]=row; else this.folders.push(row);
+    await this._commitMerged('MindSpark: update _folders.json',
+      ()=>[this._action('_folders.json', JSON.stringify(this.folders))], null);
+    // The retry re-reads the file. If that re-read found a tombstone for this
+    // folder, the merge kept the tombstone and this write carried none of our
+    // change: saying "saved" would be a lie the next refresh exposes.
+    if(!this.folders.some(f=>f.id===row.id && !f.deletedAt)) throw new Error('That folder was deleted on another device.');
+    return row;
+  },
+  // opts.backup=false: a read that only looks (cross-map search). Every read
+  // used to refresh the local backup, so one search wrote every map into
+  // localStorage, scanned all keys each time, and pushed the maps the user works
+  // on out of the BACKUP_KEEP slots in favour of maps that merely matched.
+  async get(id, opts){
     try{
       const r=await this._fetch(this.forge.contentsUrl(this._ref(), `maps/${id}.json`));
       if(r.status===404){
@@ -1031,7 +1362,7 @@ const CloudStore = {
       // supplies somewhere else to read it from when it hasn't.
       const json = this.forge.isInlined(data) ? this._decode(data.content) : await this._readLargeBlob(data);
       const parsed=JSON.parse(json);
-      this._putBackup(id, json, false);           // refresh local copy
+      if(!(opts && opts.backup===false)) this._putBackup(id, json, false);   // refresh local copy
       return parsed;
     }catch(e){
       console.warn('CloudStore.get', e);
@@ -1117,6 +1448,10 @@ const CloudStore = {
     this.lastBackupOk=this._putBackup(map.id, json, true);
     const entry={id:map.id, title:map.title, color:map.color, updated:map.updated};
     if(map.pinned) entry.pinned=true;
+    // The folder is on the map (never only in the index): a device that saves an
+    // older copy of the map would otherwise undo a move made elsewhere, which is
+    // why `pinned` lives there too.
+    if(map.folderId) entry.folderId=map.folderId;
     const i=this.index.findIndex(m=>m.id===map.id);
     const prev=i>=0 ? this.index[i] : null;
     if(i>=0) this.index[i]=entry; else this.index.unshift(entry);
@@ -1129,6 +1464,7 @@ const CloudStore = {
     this._idxStamp=this._idxStamp||{};
     const written=this._idxStamp[map.id];
     const indexDue = !prev || prev.title!==entry.title || prev.color!==entry.color || !!prev.pinned!==!!entry.pinned
+      || (prev.folderId||null)!==(entry.folderId||null)
       || !(written>0) || entry.updated-written > INDEX_STAMP_MS;
     const path=`maps/${map.id}.json`;
     // The map and the index land together - one commit where the forge allows
@@ -1139,6 +1475,22 @@ const CloudStore = {
       : [ this._action(path, json) ], path);
     if(indexDue) this._idxStamp[map.id]=entry.updated;
     this._backupSynced(map.id);                    // the forge has it now: the backup is only a cache again
+  },
+  // The actions that make a set of maps gone: their files, the tombstone list and
+  // the index, built together so a single delete and a folder delete cannot
+  // disagree about what "gone" means. A never-opened map has no cached version, so
+  // its delete goes out unlocked; a file the retry shows does not exist is dropped
+  // from the batch instead of failing it. `fresh` is that retry snapshot.
+  _deletionActions(ids, fresh){
+    const acts=[];
+    for(const id of ids){
+      const path=`maps/${id}.json`;
+      if(fresh && fresh[path] && !fresh[path].exists) continue;
+      acts.push({action:'delete', path, version:this._versionOf(path)||null});
+    }
+    acts.push(this._action('_deleted.json', JSON.stringify(this.deleted)));
+    acts.push(this._action('_index.json', JSON.stringify(this.index)));
+    return acts;
   },
   async remove(id){
     const path=`maps/${id}.json`;
@@ -1151,23 +1503,60 @@ const CloudStore = {
     try{
       await this._mergedIndex();
       await this._mergedDeleted();
-      // File removal, tombstone and index in one commit. A never-opened map has
-      // no cached version: the delete goes out unlocked, and if the file turns
-      // out not to exist the retry simply drops that action.
-      await this._commitMerged(`MindSpark: delete ${path}`, (fresh)=>{
-        const acts=[];
-        const gone = fresh && fresh[path] && !fresh[path].exists;
-        if(!gone) acts.push({action:'delete', path, version:this._versionOf(path)||null});
-        acts.push(this._action('_deleted.json', JSON.stringify(this.deleted)));
-        acts.push(this._action('_index.json', JSON.stringify(this.index)));
-        return acts;
-      }, null);
+      // File removal, tombstone and index in one commit.
+      await this._commitMerged(`MindSpark: delete ${path}`, (fresh)=>this._deletionActions([id], fresh), null);
     }catch(e){
       this.index=prevIndex; this.deleted=prevDeleted;
       throw e;
     }
     delete this.shas[id];
     this._dropBackup(id);
+  },
+  // Delete a folder. By default this writes ONE file and nothing else: the row
+  // becomes a tombstone that keeps its `parentId`, and folderTree() shows the
+  // maps still filed under it in the folder above. That is the same result as
+  // moving each map, with none of the risk: no map file is read or rewritten, so
+  // a folder holding a hundred maps is one commit and cannot be left half-moved,
+  // and child folders rise the same way.
+  //
+  // `deleteMaps` is the explicit choice, and it takes the maps drawn in this
+  // folder - which includes one filed in a subfolder that was deleted earlier,
+  // because folderTree() shows it here (folderLookup().at() is the same
+  // resolution). A child folder that is still alive is not being deleted, so it
+  // and its maps move up to the parent. The batch goes through the same tombstones
+  // a single delete writes, in the same commit.
+  //
+  // The caller owns one thing this layer cannot: a map that is open has a
+  // debounced save, and that save landing after the delete puts the map back.
+  // The folder delete in the sidebar must hold it first, the way
+  // deleteMapEverywhere() does for a single map.
+  async removeFolder(id, opts={}){
+    const folder=this.folders.find(f=>f.id===id && !f.deletedAt);
+    if(!folder) return 0;
+    // The maps the tree draws inside this folder, which is not the same set as the
+    // rows whose `folderId` names it: a map filed in a subfolder that was deleted
+    // earlier is drawn here too, and "delete its maps" has to mean what the user
+    // is looking at. folderLookup().at() is the resolution folderTree() uses.
+    const look=folderLookup(this.folders);
+    const taking=opts.deleteMaps ? this.index.filter(m=>m.id && look.at(m.folderId)===id).map(m=>m.id) : [];
+    const gone=new Set(taking);
+    const prevFolders=this.folders, prevIndex=this.index, prevDeleted=this.deleted;
+    const now=Date.now();
+    this.folders=this.folders.map(f=>f.id===id ? {...f, updated:now, deletedAt:now} : f);
+    this.index=this.index.filter(m=>!gone.has(m.id));
+    this.deleted=[...new Set([...this.deleted, ...taking])];
+    try{
+      await this._mergedFolders();
+      if(taking.length){ await this._mergedIndex(); await this._mergedDeleted(); }
+      await this._commitMerged(`MindSpark: delete folder ${id}`, (fresh)=>
+        (taking.length ? this._deletionActions(taking, fresh) : [])
+          .concat([this._action('_folders.json', JSON.stringify(this.folders))]), null);
+    }catch(e){
+      this.folders=prevFolders; this.index=prevIndex; this.deleted=prevDeleted;
+      throw e;
+    }
+    for(const mapId of taking){ delete this.shas[mapId]; this._dropBackup(mapId); }
+    return taking.length;
   },
   // Version history = the forge's commit history for the map's JSON file.
   async history(id){
@@ -1577,8 +1966,38 @@ const _zoomSliderEl=$('#zoomSlider'), _mmEl=$('#minimap'), _breadcrumbEl=$('#bre
 /* ============================================================
    RENDER
    ============================================================ */
+// A look layer that follows the map up and down (the Research Scholar gutter,
+// PAN_LAYERS below). _syncLookFx() sets it when the look mounts its layers, and
+// applyView() moves it because every pan, zoom and animated move goes through
+// there. Vertical only: the gutter stays pinned to the left edge as a code
+// editor's does, and the spacing never scales, so the hairlines stay crisp.
+// One transform on a promoted layer, so the compositor moves it and nothing
+// repaints; a background-position here would repaint the whole stage per pan
+// step. Declared ahead of the first applyView() so a boot-time call never
+// reaches it in its temporal dead zone.
+let _panLayer=null, _panPeriod=0;
+// How far to shift a layer whose pattern repeats every `period` px so it tracks
+// a pan of `y`: always in [0, period), so a layer one period taller than the
+// stage covers it at every offset.
+// `dpr` snaps the result to whole device pixels. A pan is usually fractional
+// (view.y of 570.67 is ordinary), and a 1px rule moved by a fraction of a pixel
+// is drawn across two rows: softer, and flickering while the map is dragged.
+// The screen passes devicePixelRatio; the PNG export passes 1, because its
+// canvas is scaled and draws in whole CSS pixels. A snap that rounds up to a
+// whole period is the same picture as 0, so it is reported as 0.
+function panLayerOffset(y, period, dpr){
+  if(!(period>0)) return 0;
+  const o=((y % period) + period) % period;
+  if(!(dpr>0)) return o;
+  const snapped=Math.round(o*dpr)/dpr;
+  return snapped>=period ? 0 : snapped;
+}
+function _syncPanLayer(){
+  if(_panLayer) _panLayer.style.transform='translate3d(0,'+panLayerOffset(view.y, _panPeriod, window.devicePixelRatio||1)+'px,0)';
+}
 function applyView(){
   viewport.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.k})`;
+  _syncPanLayer();
   if(zoomVal) zoomVal.textContent=Math.round(view.k*100)+'%';
   if(_zoomSliderEl) _zoomSliderEl.value=Math.round(Math.min(300,Math.max(10,view.k*100)));
   // Keep the (in-viewport) node toolbar at a constant on-screen size AND a
@@ -6339,9 +6758,14 @@ window.addEventListener('paste', e => {
 // keyed by the map's "updated" stamp. It used to download every map from the
 // forge again on every query (6 at a time), which in cloud mode burned the
 // hourly API budget in a few searches.
-const _searchCache=new Map();   // map id -> {updated, id, title, rows:[{id, plain, notes}]}
+// Each row keeps its text lower-cased as well, so a keystroke does not
+// lower-case every row of every map again.
+const _searchCache=new Map();   // map id -> {updated, id, title, rows:[{id, plain, notes, lplain, lnotes}]}
 function _searchRows(m){
-  return Object.values(m.nodes||{}).map(n=>({ id:n.id, plain:nodeTextPlain(n.text||''), notes:(n.notes||'').replace(/<[^>]*>/g,' ') }));
+  return Object.values(m.nodes||{}).map(n=>{
+    const plain=nodeTextPlain(n.text||''), notes=(n.notes||'').replace(/<[^>]*>/g,' ');
+    return { id:n.id, plain, notes, lplain:plain.toLowerCase(), lnotes:notes.toLowerCase() };
+  });
 }
 async function searchAllMaps(query){
   const q=(query||'').trim().toLowerCase();
@@ -6358,7 +6782,7 @@ async function searchAllMaps(query){
         if(map && meta.id===map.id) return { id:map.id, title:map.title, rows:_searchRows(map) };   // the open map: always live
         const hit=_searchCache.get(meta.id);
         if(hit && meta.updated && hit.updated===meta.updated) return hit;
-        const m = await Store.get(meta.id);
+        const m = await Store.get(meta.id, { backup:false });   // looking is not opening: see CloudStore.get
         if(!(m && m.nodes)) return null;
         const e={ id:m.id||meta.id, title:m.title, updated:meta.updated, rows:_searchRows(m) };
         if(_searchCache.size>=500) _searchCache.clear();
@@ -6369,10 +6793,10 @@ async function searchAllMaps(query){
     for(const m of maps){
       if(!m) continue;
       for(const r of m.rows){
-        const plain=r.plain.toLowerCase(), notes=r.notes.toLowerCase();
-        if(plain.includes(q) || notes.includes(q)){
-          const src=plain.includes(q)?r.plain:r.notes;
-          const at=src.toLowerCase().indexOf(q);
+        const inPlain=r.lplain.includes(q);
+        if(inPlain || r.lnotes.includes(q)){
+          const src=inPlain?r.plain:r.notes;
+          const at=(inPlain?r.lplain:r.lnotes).indexOf(q);
           const snippet=(at>30?'…':'')+src.slice(Math.max(0,at-30), at+q.length+40).trim()+'…';
           results.push({ mapId:m.id, mapTitle:m.title||'Untitled', nodeId:r.id, snippet });
           if(results.length>=200) return results;
@@ -8121,9 +8545,10 @@ function openRowMenu(btn, m){
   if(typeof closeAllMenus==='function') closeAllMenus();
   closeRowMenu();
   const pop=document.createElement('div'); pop.className='row-pop'; pop._for=m.id;
-  pop.innerHTML='<button data-a="pin"><span class="rp-ic">\uD83D\uDCCC</span>'+(m.pinned?'Unpin':'Pin')+'</button>'+
-                '<button data-a="dup"><span class="rp-ic">\u2398</span>Duplicate</button>'+
-                '<button data-a="del" class="danger"><span class="rp-ic">\uD83D\uDDD1</span>Delete</button>';
+  pop.innerHTML='<button type="button" data-a="pin"><span class="rp-ic">\uD83D\uDCCC</span>'+(m.pinned?'Unpin':'Pin')+'</button>'+
+                '<button type="button" data-a="dup"><span class="rp-ic">\u2398</span>Duplicate</button>'+
+                (foldersSupported() && moveTargets('map', m.id).length ? '<button type="button" data-a="move"><span class="rp-ic">\u21AA</span>Move to\u2026</button>' : '')+
+                '<button type="button" data-a="del" class="danger"><span class="rp-ic">\uD83D\uDDD1</span>Delete</button>';
   // Portal to body with fixed positioning - escapes overflow clipping of .side-scroll
   // (like Notion/VS Code context menus) and stays above .side-foot.
   pop.style.visibility='hidden'; pop.style.left='-9999px'; pop.style.top='-9999px';
@@ -8131,18 +8556,360 @@ function openRowMenu(btn, m){
   positionRowPop(pop, btn);
   pop.querySelector('[data-a="pin"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); togglePin(m.id); };
   pop.querySelector('[data-a="dup"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); duplicateMap(m.id); };
+  const mv=pop.querySelector('[data-a="move"]');
+  if(mv) mv.onclick=ev=>{ ev.stopPropagation(); openMovePop(btn, 'map', m.id); };
   pop.querySelector('[data-a="del"]').onclick=async ev=>{ ev.stopPropagation(); closeRowMenu();
     if(!confirm('Delete "'+(m.title||'Untitled')+'"?')) return;
     // The store keeps the map listed until the forge has agreed, so a failure
     // here leaves everything as it was - and must be said, not implied away.
-    try{ await Store.remove(m.id); }
+    try{ await deleteMapEverywhere(m.id); }
     catch(e){ toast('Could not delete the map: '+((e && e.message) || e)); return; }
-    dropPendingSaves(m.id);
-    if(map && map.id===m.id){ map=null; render(); }
     refreshList(); toast('Map deleted');
   };
   armRowPop(pop, btn);
 }
+// ---- sidebar: the folder tree ----------------------------------------------
+// Fold state is a preference (the ids of folded folders), and the rows carry the
+// same markup contract as the outline dock, so the arrow keys come from
+// treeKeydown() instead of a second implementation.
+const SIDE_FOLDS_KEY='mindspark:folderFolds';
+let _foldersCache=[];        // the last folder list that read cleanly
+let _sideTreeHtml=null;      // markup last drawn, so a steady state rebuilds nothing
+let _sideEntries=new Map();  // map id -> index entry, for the row menu
+let _sideMapCounts=new Map();// folder id -> maps the tree draws in it
+function sideFolds(){
+  try{ const a=JSON.parse(localStorage.getItem(SIDE_FOLDS_KEY)||'[]'); return new Set(Array.isArray(a)?a:[]); }
+  catch(e){ return new Set(); }
+}
+function sideFoldsSave(set){ try{ localStorage.setItem(SIDE_FOLDS_KEY, JSON.stringify([...set])); }catch(e){} }
+// A host store (window.MINDSPARK_HOST) implements the six documented methods and
+// nothing else, so folder controls are offered only when the store has them.
+function foldersSupported(){
+  return typeof Store!=='undefined' && !!Store && typeof Store.listFolders==='function' && typeof Store.saveFolder==='function';
+}
+// Folders are read once and re-read after this tab changes one, the same shape as
+// the cloud store's in-memory folder list: a sidebar refresh is not worth a
+// GET /api/folders every time, and cloud mode cannot show another device's folder
+// write on a plain read either. A failed read keeps the last list that worked.
+let _foldersLoaded=false;
+async function sideLoadFolders(force){
+  if(!foldersSupported()){ _foldersCache=[]; _foldersLoaded=true; return; }
+  if(_foldersLoaded && !force) return;
+  try{ _foldersCache=await Store.listFolders(); _foldersLoaded=true; }
+  catch(e){ console.warn('Could not read folders; drawing the last known ones:', e && e.message); }
+}
+// One treeitem per row: an ol-node (the focusable element, carrying the aria
+// state) around the map-item row that already had the look. Folders put their
+// children in an ol-sub group, which is what a collapse hides.
+function sideRowHtml(n){
+  const menu='<button class="row-menu" type="button" title="More" aria-haspopup="true" aria-label="More actions">\u22ee</button>';
+  if(n.kind==='folder'){
+    const twist='<span class="ol-twist'+(n.hasKids?'':' ol-leaf')+'" aria-hidden="true">\u25BE</span>';
+    const exp=n.hasKids?' aria-expanded="'+(n.expanded?'true':'false')+'"':'';
+    const kids=n.children.length?'<ul class="ol-sub" role="group">'+n.children.map(sideRowHtml).join('')+'</ul>':'';
+    return '<li class="ol-node side-folder'+(n.expanded?'':' collapsed')+'" role="treeitem" data-folder="'+escapeHtml(n.id)+'"'
+      +' aria-level="'+n.level+'" aria-selected="false"'+exp+' tabindex="-1">'
+      +'<div class="ol-row map-item folder-row">'+twist+'<span class="nm">'+escapeHtml(n.label)+'</span>'+menu+'</div>'
+      +kids+'</li>';
+  }
+  return '<li class="ol-node side-map" role="treeitem" data-map="'+escapeHtml(n.id)+'" aria-level="'+n.level+'"'
+    +' aria-selected="'+(n.active?'true':'false')+'" tabindex="-1">'
+    +'<div class="ol-row map-item'+(n.active?' active':'')+(n.pinned?' pinned':'')+'">'
+    +'<span class="dot" style="background:'+escapeHtml(n.color)+'"></span>'
+    +'<span class="nm">'+escapeHtml(n.label)+'</span>'+menu+'</div></li>';
+}
+function sideTreeHtml(view){
+  if(!view.length) return '';
+  return '<ul class="ol-tree side-tree" role="tree" aria-label="Your maps">'+view.map(sideRowHtml).join('')+'</ul>';
+}
+// The row that had focus, so a rebuild does not throw the keyboard user back to
+// the top of the list.
+function sideFocusedId(){
+  const a=document.activeElement;
+  const li=a && a.closest ? a.closest('.ol-node') : null;
+  return li ? (li.dataset.map || li.dataset.folder || null) : null;
+}
+function sideMarkFocus(li){
+  const list=li.closest('#mapList'); if(!list) return;
+  list.querySelectorAll('.ol-node[tabindex="0"]').forEach(r=>{ r.tabIndex=-1; });
+  li.tabIndex=0;
+}
+// A row inside a folded folder is in the markup but not on screen, so it can
+// hold neither the focus nor the roving tab stop.
+function sideRowShown(li){
+  for(let p=li.parentElement; p; p=p.parentElement){
+    if(p.classList && p.classList.contains('ol-node') && p.classList.contains('collapsed')) return false;
+  }
+  return true;
+}
+// Draw the tree: rebuild only when the markup changed, put the roving tab stop
+// back where it was, and keep the focus on the same row across a rebuild.
+function drawSideTree(host, html, activeId){
+  const focused=sideFocusedId();
+  if(html!==_sideTreeHtml || !host.firstElementChild){
+    _sideTreeHtml=html;
+    host.innerHTML=html;
+    if(focused){
+      for(const li of host.querySelectorAll('.ol-node')){
+        if((li.dataset.map||li.dataset.folder)===focused){ li.focus(); break; }
+      }
+    }
+  }
+  const rows=[...host.querySelectorAll('.ol-node')];
+  rows.forEach(r=>{ r.tabIndex=-1; });
+  const shown=rows.filter(sideRowShown);
+  let stop=shown.find(r=>activeId && r.dataset.map===activeId) || shown[0] || null;
+  const still=document.activeElement && document.activeElement.closest ? document.activeElement.closest('.ol-node') : null;
+  if(still && host.contains(still) && sideRowShown(still)) stop=still;
+  if(stop) stop.tabIndex=0;
+}
+// Fold a folder in place: the class hides the subtree, which is exactly what a
+// rebuild would draw, so nothing is re-rendered and focus survives.
+function sideFoldRow(li, folded){
+  if(!li || !li.dataset.folder) return;
+  const next = folded===undefined ? !li.classList.contains('collapsed') : !!folded;
+  // Folding away the row that has the focus or the tab stop hands both to the
+  // folder, so the keyboard user is not left on a row that just disappeared.
+  const sub=next ? li.querySelector(':scope > .ol-sub') : null;
+  const hadFocus=!!(sub && sub.contains(document.activeElement));
+  if(sub && (hadFocus || sub.querySelector('.ol-node[tabindex="0"]'))) sideMarkFocus(li);
+  olSetFolded(li, next);
+  if(hadFocus) li.focus();
+  const folds=sideFolds();
+  if(next) folds.add(li.dataset.folder); else folds.delete(li.dataset.folder);
+  sideFoldsSave(folds);
+}
+function sideActivateRow(li){
+  if(!li) return;
+  if(li.dataset.folder){ sideFoldRow(li); return; }
+  if(li.dataset.map && (!map || map.id!==li.dataset.map)) loadMap(li.dataset.map);
+}
+function sideClick(e){
+  const tw=e.target.closest('.ol-twist');
+  if(tw){ const li=tw.closest('.ol-node'); if(li && li.dataset.folder) sideFoldRow(li); return; }
+  const menuBtn=e.target.closest('.row-menu');
+  if(menuBtn){
+    e.stopPropagation();
+    const li=menuBtn.closest('.ol-node');
+    if(li && li.dataset.folder) openFolderMenu(menuBtn, li.dataset.folder);
+    else if(li && li.dataset.map) openRowMenu(menuBtn, _sideEntries.get(li.dataset.map) || { id:li.dataset.map });
+    return;
+  }
+  const row=e.target.closest('.ol-row');
+  if(!row) return;
+  const li=row.closest('.ol-node');
+  if(!li) return;
+  sideMarkFocus(li);
+  sideActivateRow(li);
+}
+// Arrows move the tab stop without opening anything: browsing the list must not
+// load every map it passes over. Enter opens a map or folds a folder.
+function sideKeydown(e){
+  treeKeydown(e, e.currentTarget, {
+    isFolded: li => li.classList.contains('collapsed'),
+    fold: (li, folded) => sideFoldRow(li, folded),
+    focus: li => sideMarkFocus(li),
+    activate: li => { sideMarkFocus(li); sideActivateRow(li); },
+  });
+}
+// ---- sidebar: folder actions ------------------------------------------------
+function sideMsg(e){ return (e && e.message) || String(e); }
+// A folder change this tab made. The cached folder list is exactly what it just
+// changed, so it is re-read before the sidebar is drawn again.
+async function refreshSideTree(){
+  await sideLoadFolders(true);
+  refreshList();
+}
+async function createFolder(parentId){
+  if(!foldersSupported()) return;
+  const name=(prompt(parentId?'New subfolder name':'New folder name','New folder')||'').trim();
+  if(!name) return;
+  try{ await Store.saveFolder({ id:uid(), name, parentId:parentId || null }); }
+  catch(e){ toast('Could not create the folder: '+sideMsg(e)); return; }
+  // A new subfolder inside a folded folder would be invisible.
+  if(parentId){ const folds=sideFolds(); folds.delete(parentId); sideFoldsSave(folds); }
+  await refreshSideTree();
+  toast('Folder created');
+}
+async function renameFolder(id){
+  const entry=_foldersCache.find(f=>f.id===id && !f.deletedAt);
+  if(!entry) return;
+  const name=(prompt('Folder name', entry.name)||'').trim();
+  if(!name || name===entry.name) return;
+  try{ await Store.saveFolder({ ...entry, name }); }
+  catch(e){ toast('Could not rename the folder: '+sideMsg(e)); return; }
+  await refreshSideTree();
+}
+async function moveMapTo(id, folderId){
+  const target=(map && map.id===id) ? map : await Store.get(id);
+  if(!target){ toast('Could not open map'); return; }
+  if(folderId) target.folderId=folderId; else delete target.folderId;
+  try{ await Store.save(target); }
+  catch(e){ toast('Could not move the map: '+sideMsg(e)); return; }
+  if(map && map.id===id){ if(folderId) map.folderId=folderId; else delete map.folderId; }
+  refreshList();
+  toast(folderId ? 'Map moved' : 'Map moved to the top level');
+}
+async function moveFolderTo(id, parentId){
+  const entry=_foldersCache.find(f=>f.id===id && !f.deletedAt);
+  if(!entry) return;
+  const problem=folderMoveError(_foldersCache, id, parentId || null);
+  if(problem){ toast(problem); return; }
+  try{ await Store.saveFolder({ ...entry, parentId: parentId || null }); }
+  catch(e){ toast('Could not move the folder: '+sideMsg(e)); return; }
+  if(parentId){ const folds=sideFolds(); folds.delete(parentId); sideFoldsSave(folds); }
+  await refreshSideTree();
+  toast('Folder moved');
+}
+// The folder a move is allowed to land in, as one flat indented list: the tree
+// order, minus where it already is and minus anything folderMoveError refuses
+// (itself, its own subtree, past the depth limit).
+function moveTargets(kind, id){
+  const tree=folderTree(_foldersCache, []);
+  const current = kind==='folder' ? ((_foldersCache.find(f=>f.id===id)||{}).parentId || null)
+                                  : ((_sideEntries.get(id)||{}).folderId || null);
+  // Top level is only a target when the row is not already there: a no-op move
+  // would still be a write (and, in cloud mode, a commit).
+  const out=current==null ? [] : [{ id:null, label:'Top level', depth:0 }];
+  const walk=(nodes, depth)=>{
+    for(const n of nodes){
+      const legal = kind!=='folder' || !folderMoveError(_foldersCache, id, n.id);
+      if(legal && n.id!==current) out.push({ id:n.id, label:n.name, depth });
+      walk(n.children, depth+1);
+    }
+  };
+  walk(tree.folders, 1);
+  return out;
+}
+function openMovePop(trigger, kind, id){
+  closeRowMenu();
+  const items=moveTargets(kind, id);
+  if(!items.length) return;
+  const pop=document.createElement('div'); pop.className='row-pop move-pop'; pop._for='move:'+kind+':'+id;
+  pop.innerHTML=items.map((t,i)=>'<button type="button" data-i="'+i+'" style="padding-left:'+(10+t.depth*12)+'px">'
+    +(t.id?'\uD83D\uDCC1 ':'\u2934 ')+escapeHtml(t.label)+'</button>').join('');
+  pop.style.visibility='hidden'; pop.style.left='-9999px'; pop.style.top='-9999px';
+  document.body.appendChild(pop);
+  positionRowPop(pop, trigger);
+  pop.querySelectorAll('button[data-i]').forEach(b=>{
+    b.onclick=ev=>{
+      ev.stopPropagation();
+      const t=items[Number(b.dataset.i)];
+      closeRowMenu();
+      if(kind==='map') moveMapTo(id, t.id); else moveFolderTo(id, t.id);
+    };
+  });
+  armRowPop(pop, trigger);
+}
+function openFolderMenu(btn, id){
+  if(_rowPop && _rowPop._for==='folder:'+id){ closeRowMenu(); return; }
+  if(typeof closeAllMenus==='function') closeAllMenus();
+  closeRowMenu();
+  const entry=_foldersCache.find(f=>f.id===id && !f.deletedAt);
+  if(!entry) return;
+  const maps=_sideMapCounts.get(id) || 0;
+  const pop=document.createElement('div'); pop.className='row-pop'; pop._for='folder:'+id;
+  pop.innerHTML='<button type="button" data-a="rename"><span class="rp-ic">\u270E</span>Rename</button>'
+    +'<button type="button" data-a="new"><span class="rp-ic">\uFF0B</span>New subfolder</button>'
+    +(moveTargets('folder', id).length ? '<button type="button" data-a="move"><span class="rp-ic">\u21AA</span>Move to\u2026</button>' : '')
+    +'<button type="button" data-a="del" class="danger"><span class="rp-ic">\uD83D\uDDD1</span>Delete folder</button>'
+    +(maps ? '<button type="button" data-a="delmaps" class="danger"><span class="rp-ic">\uD83D\uDDD1</span>Delete folder and its '+maps+' map'+(maps===1?'':'s')+'</button>' : '');
+  pop.style.visibility='hidden'; pop.style.left='-9999px'; pop.style.top='-9999px';
+  document.body.appendChild(pop);
+  positionRowPop(pop, btn);
+  pop.querySelector('[data-a="rename"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); renameFolder(id); };
+  pop.querySelector('[data-a="new"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); createFolder(id); };
+  // Move is only in the markup when it has somewhere to go, so wiring it must not
+  // dereference a button that is not there: one null here used to leave every
+  // later item in this menu dead.
+  const mv=pop.querySelector('[data-a="move"]');
+  if(mv) mv.onclick=ev=>{ ev.stopPropagation(); openMovePop(btn, 'folder', id); };
+  pop.querySelector('[data-a="del"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); deleteFolderConfirm(id, false); };
+  const delMaps=pop.querySelector('[data-a="delmaps"]');
+  if(delMaps) delMaps.onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); deleteFolderConfirm(id, true); };
+  armRowPop(pop, btn);
+}
+async function deleteFolderConfirm(id, deleteMaps){
+  const entry=_foldersCache.find(f=>f.id===id && !f.deletedAt);
+  if(!entry) return;
+  const n=_sideMapCounts.get(id) || 0;
+  const maps=n+' map'+(n===1?'':'s');
+  const ask = deleteMaps
+    ? 'Delete "'+entry.name+'" and its '+maps+'? This cannot be undone.'
+    : 'Delete "'+entry.name+'"?'+(n ? ' Its '+maps+' will move up one folder, not be deleted.' : '');
+  if(!confirm(ask)) return;
+  try{ await deleteFolderEverywhere(id, { deleteMaps }); }
+  catch(e){ toast('Could not delete the folder: '+sideMsg(e)); return; }
+  await refreshSideTree();
+  toast(deleteMaps ? 'Folder and '+maps+' deleted' : 'Folder deleted');
+}
+// The folder the store has filed a map in, copied onto this tab's copy of it.
+function takeStoredFolder(target, stored){
+  if(stored && stored.folderId) target.folderId=stored.folderId; else delete target.folderId;
+}
+// Every save this tab has waiting: the debounced one, retries, parked ones.
+function pendingSaveTargets(){
+  const out=new Set();
+  if(_pendingSaveMap) out.add(_pendingSaveMap);
+  _saveFailed.forEach(t=>out.add(t));
+  _parkedSaves.forEach(t=>out.add(t));
+  return out;
+}
+// Delete a folder from storage and from this tab. A map that is open has a
+// debounced save, and that save landing after the delete would put the map back
+// (server mode re-creates the row), so every waiting save is parked first and a
+// save already on the wire is waited for - the rule deleteMapEverywhere applies
+// to one map. Afterwards a held map either goes back out (it survived; the folder
+// only moved it) or is dropped (it was one of the maps taken).
+async function deleteFolderEverywhere(id, opts={}){
+  const held=new Set();
+  pendingSaveTargets().forEach(t=>{ if(t && t.id){ held.add(t); holdPendingSaves(t.id); } });
+  for(const t of held){
+    for(let f=_saveFlights.get(t.id); f; f=_saveFlights.get(t.id)){
+      try{ await f; }catch(e){}     // its own failure is the save runner's to report
+      if(_saveFlights.get(t.id)===f) _saveFlights.delete(t.id);
+    }
+  }
+  const ids=async()=>{
+    try{ return new Set((await Store.list()).map(m=>m.id)); }
+    catch(e){ console.warn('Could not list the maps around a folder delete:', e && e.message); return null; }
+  };
+  const before=await ids();
+  try{ await Store.removeFolder(id, { deleteMaps:!!opts.deleteMaps }); }
+  catch(e){
+    // The delete did not happen: send back what was held.
+    held.forEach(t=>{ _parkedSaves.delete(t); _runSave(t); });
+    throw e;
+  }
+  // A held map survives iff the store still has it. Asked per map rather than
+  // read off one list, because that list is exactly what the delete may have
+  // broken; a map that cannot be confirmed is not written back. One that
+  // survives takes its folder from the store before it goes out: the delete
+  // filed it one level up, and writing back the copy held here would file it
+  // in the folder just deleted (server mode keeps no row for that, so the map
+  // would drop to the top level instead of the parent).
+  const settled=new Set();
+  for(const t of held){
+    let stored=null;
+    try{ stored=await Store.get(t.id); }
+    catch(e){ console.warn('Could not check a held map after the folder delete:', e && e.message); }
+    if(stored){ takeStoredFolder(t, stored); settled.add(t); _parkedSaves.delete(t); _runSave(t); }
+    else dropPendingSaves(t.id);
+  }
+  const after=await ids();
+  if(before && after) for(const mapId of before) if(!after.has(mapId)) closeTabsFor(mapId);
+  // The open map may be one of them, and the canvas may not keep showing a map
+  // that no longer exists (deleteMapEverywhere does the same for a single one).
+  if(map && after && !after.has(map.id)){ map=null; render(); }
+  // The open map with no save waiting still carries the old folder in memory,
+  // and its next edit would save it back: take the store's here too.
+  else if(map && !map._cloudView && !settled.has(map)){
+    try{ const stored=await Store.get(map.id); if(stored) takeStoredFolder(map, stored); }
+    catch(e){ console.warn('Could not re-read the open map after the folder delete:', e && e.message); }
+  }
+  _sideTreeHtml=null;                 // the tree changed: draw it even if it looks the same
+}
+
 async function refreshList(){
   let idx=[];
   try{ idx=await Store.list(); }catch(e){ idx=[]; }
@@ -8150,25 +8917,39 @@ async function refreshList(){
   // (don't wait for the debounced save to hit the database). Shared maps (_cloudView)
   // are NOT owned - they belong in "Shared with me", never in "Your maps".
   if(map && !map._cloudView){
-    const local={id:map.id, title:map.title, color:map.color, updated:map.updated||Date.now(), pinned:map.pinned||undefined};
+    const local={id:map.id, title:map.title, color:map.color, updated:map.updated||Date.now(), pinned:map.pinned||undefined, folderId:map.folderId||undefined};
     const at=idx.findIndex(m=>m.id===map.id);
     if(at>=0) idx[at]={...idx[at], ...local};
     else idx.unshift(local);
   }
   // Pinned maps first, then most-recently-updated.
-  idx.sort((a,b)=> (b.pinned?1:0)-(a.pinned?1:0) || (b.updated||0)-(a.updated||0));
-  const list=$('#mapList'); list.innerHTML='';
-  (idx||[]).forEach(m=>{
-    const el=document.createElement('div');
-    el.className='map-item'+(map&&m.id===map.id?' active':'')+(m.pinned?' pinned':'');
-    el.innerHTML=`<span class="dot" style="background:${escapeHtml(m.color||'#e0613a')}"></span><span class="nm">${escapeHtml(m.title||'Untitled')}</span><button class="row-menu" title="More" aria-haspopup="true" aria-label="More actions">\u22ee</button>`;
-    el.style.cursor='pointer';
-    el.onclick=()=>{ if(!map || map.id!==m.id) loadMap(m.id); };
-    el.querySelector('.row-menu').onclick=ev=>{ ev.stopPropagation(); openRowMenu(ev.currentTarget, m); };
-    list.appendChild(el);
-  });
-  // Shared maps: one list combining maps you've shared OUT (you're the owner) and maps
-  // shared WITH you (you're a guest), deduped by room. Opening connects to the LIVE copy.
+  idx.sort(mapOrder);
+  _sideEntries=new Map((idx||[]).map(m=>[m.id, m]));
+  await sideLoadFolders(false);
+  const list=$('#mapList'); if(!list) return;
+  if(!list.querySelector('#sideTree')){
+    list.innerHTML='<div id="sideTree"></div><div id="sideShared"></div>';
+    list.addEventListener('click', sideClick);
+    list.addEventListener('keydown', sideKeydown);
+  }
+  const folds=sideFolds();
+  const look=folderLookup(_foldersCache);
+  _sideMapCounts=new Map();
+  for(const m of (idx||[])){
+    const at=look.at(m.folderId);
+    if(at) _sideMapCounts.set(at, (_sideMapCounts.get(at)||0)+1);
+  }
+  const activeId=(map && !map._cloudView) ? map.id : null;
+  drawSideTree(list.querySelector('#sideTree'),
+    sideTreeHtml(sidebarView(folderTree(_foldersCache, idx), id=>folds.has(id), activeId)), activeId);
+  const newFolderBtn=$('#newFolder');
+  if(newFolderBtn) newFolderBtn.hidden=!foldersSupported();
+  drawSideShared(list.querySelector('#sideShared'));
+}
+// Shared maps: one list combining maps you've shared OUT (you're the owner) and maps
+// shared WITH you (you're a guest), deduped by room. Opening connects to the LIVE copy.
+function drawSideShared(host){
+  host.innerHTML='';
   const _byMe=_sharedByMeStore(), _withMe=_sharedStore();
   const _seen=new Set(); const _unified=[];
   _byMe.forEach(x=>{ const room=x.room||x.id; if(!room||_seen.has(room)) return; _seen.add(room);
@@ -8177,26 +8958,26 @@ async function refreshList(){
     if(_seen.has(room)){ try{ _saveSharedStore(_sharedStore().filter(e=>e.id!==room)); }catch(e){} return; }  // self-heal an old double-filing
     _seen.add(room);
     _unified.push({ room, token:x.token, title:x.title, color:x.color, addedAt:x.addedAt, mine:false }); });
-  if(_unified.length){
-    const hdr=document.createElement('div'); hdr.className='map-group-label'; hdr.textContent='Shared maps';
-    list.appendChild(hdr);
-    _unified.sort((a,b)=>(b.addedAt||0)-(a.addedAt||0)).forEach(sm=>{
-      const activeShared=(map && map._cloudView===sm.room) || (map && map.id==='shared-'+sm.room);
-      const el=document.createElement('div');
-      el.className='map-item shared-row'+(activeShared?' active':'');
-      const badge = sm.mine
-        ? '<span class="shared-badge" title="Shared by you">\uD83D\uDD17</span>'
-        : '<span class="shared-badge" title="'+(sm.token?'Shared with you \u00b7 editable':'Shared with you \u00b7 view only')+'">'+(sm.token?'\u270F\uFE0F':'\uD83D\uDC41')+'</span>';
-      el.innerHTML='<span class="dot" style="background:'+escapeHtml(safeColor(sm.color)||'#e0613a')+'"></span>'+
-        '<span class="nm">'+escapeHtml(sm.title||'Shared map')+'</span>'+badge+
-        '<button class="row-menu" title="More" aria-haspopup="true" aria-label="More actions">\u22ee</button>';
-      el.style.cursor='pointer';
-      el.onclick=()=>{ if(!(map && map._cloudView===sm.room)) openSharedInPlace(sm.room, sm.token); };
-      el.querySelector('.row-menu').onclick=ev=>{ ev.stopPropagation(); openSharedRowMenu(ev.currentTarget, sm); };
-      list.appendChild(el);
-    });
-  }
+  if(!_unified.length) return;
+  const hdr=document.createElement('div'); hdr.className='map-group-label'; hdr.textContent='Shared maps';
+  host.appendChild(hdr);
+  _unified.sort((a,b)=>(b.addedAt||0)-(a.addedAt||0)).forEach(sm=>{
+    const activeShared=(map && map._cloudView===sm.room) || (map && map.id==='shared-'+sm.room);
+    const el=document.createElement('div');
+    el.className='map-item shared-row'+(activeShared?' active':'');
+    const badge = sm.mine
+      ? '<span class="shared-badge" title="Shared by you">\uD83D\uDD17</span>'
+      : '<span class="shared-badge" title="Shared with you'+(sm.token?' \u00b7 editable':' \u00b7 view only')+'">'+(sm.token?'\u270F\uFE0F':'\uD83D\uDC41')+'</span>';
+    el.innerHTML='<span class="dot" style="background:'+escapeHtml(safeColor(sm.color)||'#e0613a')+'"></span>'+
+      '<span class="nm">'+escapeHtml(sm.title||'Shared map')+'</span>'+badge+
+      '<button class="row-menu" title="More" aria-haspopup="true" aria-label="More actions">\u22ee</button>';
+    el.style.cursor='pointer';
+    el.onclick=()=>{ if(!(map && map._cloudView===sm.room)) openSharedInPlace(sm.room, sm.token); };
+    el.querySelector('.row-menu').onclick=ev=>{ ev.stopPropagation(); openSharedRowMenu(ev.currentTarget, sm); };
+    host.appendChild(el);
+  });
 }
+
 function escapeHtml(s){return (s||'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
 
 // Pin/unpin a map so it stays at the top of the sidebar (works on any map, not
@@ -8208,7 +8989,9 @@ async function togglePin(id){
   if(now) target.pinned = true; else delete target.pinned;
   try{ await Store.save(target); }
   catch(e){ toast('Could not update pin'); return; }
-  if(map && map.id===id){ if(now) map.pinned=true; else delete map.pinned; }
+  // Every copy this tab holds gets the pin too. A background tab kept the old
+  // value, and its next save, which the store no longer sees as stale, undid it.
+  for(const c of _mapCopies(id)){ if(now) c.pinned=true; else delete c.pinned; }
   refreshList();
   toast(now ? 'Pinned to top' : 'Unpinned');
 }
@@ -8652,6 +9435,7 @@ function scheduleSave(){
   if(!map || READONLY || map._ephemeral) return;   // live-session guest map is not persisted to a repo
   // A version being previewed from history is not the map: nothing it shows may be saved.
   if(typeof _historyPreview!=='undefined' && _historyPreview && _historyPreview.preview===map) return;
+  if(_deletedHere.has(map.id)){ if(_deletedHere.get(map.id)) _parkedSaves.add(map); return; }   // see deleteMapEverywhere()
   if(map._cloudEdit){ scheduleCloudSave(); return; }   // shared cloud map saves back to the Durable Object
   const target = map;          // bind THIS map: switching maps before the timer
   _pendingSaveMap = target;    // fires must NOT redirect the write onto another map
@@ -8679,14 +9463,26 @@ const _saveFailed=new Set();
 // A network failure is retried for as long as the tab is open, backing off to a
 // minute; going back online retries at once (see the 'online' listener below).
 const SAVE_RETRY_MS=[4000, 8000, 15000, 30000, 60000];
+// A map being deleted from this tab, and the saves of it held meanwhile. A save
+// that landed after the delete wrote the map back: the server creates a missing
+// map on PUT, and a forge takes the file again while its index hides it as
+// deleted. Held saves are dropped when the delete goes through and sent when it
+// fails, so a failed delete leaves the edit exactly where it was.
+const _deletedHere=new Map();    // map id -> true while its delete is on the wire, false once done
+const _parkedSaves=new Set();    // map objects whose save waits on a delete
+// The save of each map id that is on the wire, so a delete can wait for it.
+const _saveFlights=new Map();    // map id -> promise
 async function _runSave(target){
+  if(_deletedHere.has(target.id)){ if(_deletedHere.get(target.id)) _parkedSaves.add(target); return; }
   let st=_saveRuns.get(target); if(!st){ st={running:false, again:false, fails:0, retryTimer:0}; _saveRuns.set(target, st); }
   if(st.running){ st.again=true; return; }
   if(st.retryTimer){ clearTimeout(st.retryTimer); st.retryTimer=0; }   // this run is the retry
   st.running=true; _savesInFlight++;
-  let retry=false;
+  let retry=false, flight=null;
   try{
-    await Store.save(target);
+    flight=Store.save(target);
+    _saveFlights.set(target.id, flight);
+    await flight;
     st.fails=0; _saveFailed.delete(target);
     if(_pendingSaveMap===target) _pendingSaveMap=null;
     if(!st.again){ $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; }
@@ -8720,6 +9516,7 @@ async function _runSave(target){
     }
   } finally {
     st.running=false; _savesInFlight--;
+    if(flight && _saveFlights.get(target.id)===flight) _saveFlights.delete(target.id);
   }
   if(st.again){ st.again=false; return _runSave(target); }
   if(retry){
@@ -8733,11 +9530,40 @@ function retryFailedSavesNow(){
   _saveFailed.forEach(t=>{ const st=_saveRuns.get(t); if(st && st.retryTimer){ clearTimeout(st.retryTimer); st.retryTimer=0; _runSave(t); } });
 }
 window.addEventListener('online', retryFailedSavesNow);
+// Stop every save of map `id` that has not gone out yet - the debounced one and
+// any retry - and hold it in _parkedSaves, so a delete that fails can send it.
+function holdPendingSaves(id){
+  if(_pendingSaveMap && _pendingSaveMap.id===id){ clearTimeout(saveTimer); saveTimer=null; _parkedSaves.add(_pendingSaveMap); _pendingSaveMap=null; }
+  _saveFailed.forEach(t=>{ if(t.id!==id) return; const st=_saveRuns.get(t); if(st && st.retryTimer){ clearTimeout(st.retryTimer); st.retryTimer=0; _parkedSaves.add(t); } });
+}
 // A deleted map must not be written back by a save that was still waiting -
 // a debounced edit or a retry would otherwise recreate it a moment later.
 function dropPendingSaves(id){
-  if(_pendingSaveMap && _pendingSaveMap.id===id){ clearTimeout(saveTimer); saveTimer=null; _pendingSaveMap=null; }
-  _saveFailed.forEach(t=>{ if(t.id!==id) return; const st=_saveRuns.get(t); if(st && st.retryTimer){ clearTimeout(st.retryTimer); st.retryTimer=0; } _saveFailed.delete(t); });
+  holdPendingSaves(id);
+  _parkedSaves.forEach(t=>{ if(t.id===id) _parkedSaves.delete(t); });
+  _saveFailed.forEach(t=>{ if(t.id===id) _saveFailed.delete(t); });
+}
+// Delete map `id` from storage and from this tab. Its saves are held first and a
+// save already on the wire is waited for, because any of them landing after the
+// delete would write the map back. If the store refuses, the map stays as it was
+// and the held saves go out; the error is the caller's to report.
+async function deleteMapEverywhere(id){
+  _deletedHere.set(id, true);
+  holdPendingSaves(id);
+  for(let f=_saveFlights.get(id); f; f=_saveFlights.get(id)){
+    try{ await f; }catch(e){}                      // its own failure is the runner's to report
+    if(_saveFlights.get(id)===f) _saveFlights.delete(id);
+  }
+  try{ await Store.remove(id); }
+  catch(e){
+    _deletedHere.delete(id);
+    _parkedSaves.forEach(t=>{ if(t.id===id){ _parkedSaves.delete(t); _runSave(t); } });
+    throw e;
+  }
+  _deletedHere.set(id, false);   // gone: a stale copy's save is dropped, not held
+  dropPendingSaves(id);
+  closeTabsFor(id);
+  if(map && map.id===id){ map=null; render(); }
 }
 // Commit any pending debounced edit to ITS OWN map right now - call before
 // switching maps so the write lands on the map that was edited, never on the
@@ -8751,11 +9577,12 @@ function flushPendingSave(){
 }
 // Anything not yet written when the page goes away: a debounced save still
 // waiting (0.6s server / 1.5s cloud), a save on the wire, or a shared map's
-// pending cloud edit, or a save that failed and has not yet been redone. Closing
-// or reloading inside that window used to drop the last edit without a word.
+// pending cloud edit, or a save that failed and has not yet been redone, or one
+// held while its map is being deleted. Closing or reloading inside that window
+// used to drop the last edit without a word.
 function hasUnsavedWork(){
-  let cloud=false; try{ cloud=!!_cloudSaveTimer; }catch(e){}
-  return !!(saveTimer || _savesInFlight>0 || _saveFailed.size>0 || cloud);
+  let cloud=false; try{ cloud=!!_cloudSaveTimer || (!!_cloudUnsaved && _cloudUnsaved===map); }catch(e){}
+  return !!(saveTimer || _savesInFlight>0 || _saveFailed.size>0 || _parkedSaves.size>0 || cloud);
 }
 // Start the write at once and let the browser ask whether to leave. The prompt
 // is the browser's own (its text cannot be set); it only appears while there
@@ -11568,7 +12395,7 @@ function exportMarkdown(toClipboard, rich){
 // and a linked one both live on nodes), and fonts are the same Google set the
 // app itself loads. No connect-src: the viewer never makes a fetch.
 const STANDALONE_CSP = "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src data: blob: http: https:; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
-const STANDALONE_FONT_LINKS = '<link rel="preconnect" href="https://fonts.googleapis.com">\n<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=Caveat:wght@500;700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@400;700&family=Fredoka:wght@400;600&family=Oswald:wght@400;600&family=Roboto+Condensed:wght@400;600&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@400;500;700&family=Quicksand:wght@400;600;700&family=Anek+Latin:wght@400..800&display=swap" rel="stylesheet">';
+const STANDALONE_FONT_LINKS = '<link rel="preconnect" href="https://fonts.googleapis.com">\n<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,900&family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,700&family=Caveat:wght@500;700&family=Nunito:ital,wght@0,400;0,700;1,400;1,700&family=JetBrains+Mono:wght@400;700&family=Fredoka:wght@400;600&family=Oswald:wght@400;600&family=Roboto+Condensed:wght@400;600&family=Space+Mono:wght@400;700&family=Space+Grotesk:wght@400;500;700&family=Quicksand:wght@400;600;700&family=Anek+Latin:wght@400..800&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&display=swap" rel="stylesheet">';
 const STANDALONE_VIEWER_CSS = `
 html,body{margin:0;height:100%;overflow:hidden}
 body.standalone-viewer{background:var(--paper);color:var(--ink);font-family:var(--sans)}
@@ -12445,6 +13272,29 @@ async function exportPNG(opts){
       ctx.beginPath(); ctx.moveTo(64.5,0); ctx.lineTo(64.5,H); ctx.stroke();
       ctx.globalAlpha=0.18;
       ctx.beginPath(); ctx.moveTo(68.5,0); ctx.lineTo(68.5,H); ctx.stroke();
+      ctx.globalAlpha=1;
+    } else if(look==='research-scholar'){
+      // Thesis draft, the five layers .page-layer paints, at the same stops:
+      // line ticks every 26px (x 62-68) and a longer one every 130px (x 56-68),
+      // the running-header rule at 43px of each page, the footnote rule at
+      // 467px from x 73 to 233, and the margin rule at x 72. Alphas match the
+      // CSS mix percentages so the PNG is no heavier than the screen.
+      // On screen the pattern follows the map vertically (_syncPanLayer), so
+      // here it is anchored the same way: to map y=0, which sits at pad-miny
+      // in this image. Snapped to whole pixels (dpr 1): a layout can leave
+      // miny fractional, and every rule below would then blur across two rows.
+      const inkCol = css('--ink') || themeInk;
+      const page = PAN_LAYERS['page-layer'];
+      const y0 = panLayerOffset(pad - miny, page, 1);
+      const first = (stop, period) => panLayerOffset(y0 + stop, period);
+      const hline = (y, x0, x1) => { ctx.beginPath(); ctx.moveTo(x0,y+0.5); ctx.lineTo(x1,y+0.5); ctx.stroke(); };
+      ctx.lineWidth=1; ctx.strokeStyle=inkCol;
+      ctx.globalAlpha=0.14; for(let y=first(25,26); y<H; y+=26) hline(y, 62, 68);
+      ctx.globalAlpha=0.22; for(let y=first(129,130); y<H; y+=130) hline(y, 56, 68);
+      ctx.strokeStyle=lineColor; ctx.globalAlpha=0.9; for(let y=first(43,page); y<H; y+=page) hline(y, 0, W);
+      ctx.strokeStyle=inkCol; ctx.globalAlpha=0.30; for(let y=first(467,page); y<H; y+=page) hline(y, 73, 233);
+      ctx.strokeStyle=accentColor; ctx.globalAlpha=0.30;
+      ctx.beginPath(); ctx.moveTo(72.5,0); ctx.lineTo(72.5,H); ctx.stroke();
       ctx.globalAlpha=1;
     } else {
       // office / default - dot grid
@@ -13572,6 +14422,7 @@ function renderTplList(){
   });
 }
 $('#sideTabMaps').onclick=()=>setSideTab('maps');
+$('#newFolder').onclick=()=>createFolder(null);
 $('#sideTabTpls').onclick=()=>setSideTab('tpls');
 // Draggable sidebar width (desktop). Clamped 180–420px, persisted, and the
 // zoom-proof measurement in toggleSidePanel picks up the new width naturally.
@@ -14124,7 +14975,8 @@ const THEMES = [
   {id:'quantum-violet',   name:'Quantum<br>Violet', swatch:['#0e0a18','#18122a','#8b5cf6']},
   {id:'copper-rust',      name:'Copper<br>Rust',   swatch:['#16120e','#241a12','#ea580c']},
   {id:'lunar-silver',     name:'Lunar<br>Silver',  swatch:['#0e1014','#181c22','#94a3b8']},
-  {id:'xmind-light',     name:'XMind<br>Light',  swatch:['#f5f5f5','#ffffff','#e86839']}
+  {id:'xmind-light',     name:'XMind<br>Light',  swatch:['#f5f5f5','#ffffff','#e86839']},
+  {id:'convocation',     name:'Convocation',     swatch:['#fbf7ee','#f3ebd8','#9a6d0b']}
 ];
 // Shown in their own dedicated panel section, not mixed into the regular
 // colour-theme grid above. Deliberately a different kind of thing from
@@ -14153,6 +15005,7 @@ const LOOKS = [
   {id:'mathematician', name:'a Math<br>Expert', font:'"Cambria",Cambria,"Cambria Math",Georgia,serif'},
   {id:'matrix',       name:'in the<br>Matrix',     font:'"Courier New",monospace'},
   {id:'iitian',       name:'an<br>IITian',    font:'"Anek Latin",system-ui,sans-serif'},
+  {id:'research-scholar', name:'a Research<br>Scholar', font:'"Source Serif 4",Georgia,serif'},
 ];
 const MAP_STYLES = [
   {id:'modern',  name:'Modern',  desc:'Soft cards, curved branches'},
@@ -14307,6 +15160,7 @@ const LOOK_CONFIG_DEFAULTS = {
   mathematician:{ font:'"Cambria",Cambria,"Cambria Math",Georgia,serif', nodeSize:1, radius:14 },
   matrix:       { font:'"Courier New",monospace',                       nodeSize:1, radius:4  },
   iitian:       { font:'"Anek Latin",system-ui,sans-serif',             nodeSize:1, radius:6  },
+  'research-scholar':{ font:'"Source Serif 4",Georgia,serif',           nodeSize:1, radius:4  },
 };
 const LOOK_CONFIG_BOUNDS = { nodeSize:[0.8,1.6], radius:[0,60] };
 // Repairs rather than rejects, like validateStyleConfig: numbers are clamped
@@ -14447,6 +15301,7 @@ const THEME_CONFIG_DEFAULTS = {
   'copper-rust':      { paper:'#16120e',  ink:'#e0d0c0', accent:'#ea580c', nodeBg:'#241a12', line:'#3a2a1e', glow:'rgba(234,88,12,.08)' },
   'lunar-silver':     { paper:'#0e1014',  ink:'#c8d0d8', accent:'#94a3b8', nodeBg:'#181c22', line:'#2a3038', glow:'rgba(148,163,184,.06)' },
   'xmind-light':     { paper:'#f5f5f5',  ink:'#2d3436', accent:'#e86839', nodeBg:'#ffffff', line:'#dfe6e9', glow:'rgba(255,255,255,.6)' },
+  'convocation':     { paper:'#fbf7ee',  ink:'#1f2a5a', accent:'#9a6d0b', nodeBg:'#ffffff', line:'#e6dcc5', glow:'rgba(154,109,11,.06)' },
 };
 const THEME_CONFIG_BOUNDS = { color:[0,40] };
 // The six knobs and the CSS variable each one drives. One table: applying,
@@ -15072,10 +15927,15 @@ async function applyGrootFace(){
 // loop, which is what this layer was doing when background-position cost
 // 859ms of main thread per 5s on a 6x-throttled CPU (measured; the fix
 // history lives in styles.css above the boat-layer rule).
-// prefers-reduced-motion hides the layers in CSS, and the canvas loops skip
-// their work to match.
+// prefers-reduced-motion hides the layers in CSS, and the canvas loop stops to
+// match.
 // LOOK_FX maps a look to the layer classes it mounts, top-most first.
-const LOOK_FX = { sailboat:['wave-layer','wave-layer-mid','wave-layer-far','swell-layer'], matrix:['matrix-rain'], mountain:['mountain-layer'], studio:['studio-layer'] };
+const LOOK_FX = { sailboat:['wave-layer','wave-layer-mid','wave-layer-far','swell-layer'], matrix:['matrix-rain'], mountain:['mountain-layer'], studio:['studio-layer'], 'research-scholar':['page-layer'] };
+// Layers that follow the map vertically instead of animating, and the period
+// their pattern repeats at: one thesis "page" for the Research Scholar gutter.
+// The CSS layer is this much taller than the stage, and the PNG painter anchors
+// its pattern with the same number, so the three cannot disagree.
+const PAN_LAYERS = { 'page-layer':520 };
 let _fxEl=null, _fxEls=[], _fxLayers=null;
 // ---- Shared canvas plumbing (every animated look) ----
 // DPR sizing, the pause window that absorbs the 220ms side transition,
@@ -15089,14 +15949,17 @@ let _fxEl=null, _fxEls=[], _fxLayers=null;
 let _fxCanvas=null, _fxCtx=null, _fxRaf=null, _fxW=0, _fxH=0;
 let _fxPausedUntil=0, _fxResizeTimer=null, _fxResizeObs=null;
 let _fxDraw=null, _fxOnAlloc=null, _fxOnStop=null, _fxColorVar='', _fxColor='';
-let _fxReducedQ=null, _fxLast=0;
+let _fxReducedQ=null, _fxLast=0, _fxMinGap=0;
 const _MATRIX_CHARS='ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱﾎﾃﾏﾐｶｷﾑﾕﾗｾﾈｽﾀﾇﾍｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 let _matrixCols=null;
 const CANVAS_FX = {
   'matrix-rain': { canvasClass:'matrix-rain-canvas', colorVar:'--accent', draw:_drawMatrixRain,
                    onAlloc:_allocMatrixCols, onStop:function(){ _matrixCols=null; } },
   'mountain-layer': { canvasClass:'mountain-layer-canvas', colorVar:'--line', draw:_drawGondolas },
-  'studio-layer': { canvasClass:'studio-layer-canvas', colorVar:'--ink', draw:_drawStudio },
+  // fps: an optional frame cap. The hatch moves under 0.2 px per frame even at
+  // 15 fps, so drawing its ~270 full-height lines at 60-120 Hz painted the same
+  // picture several times over.
+  'studio-layer': { canvasClass:'studio-layer-canvas', colorVar:'--ink', draw:_drawStudio, fps:15 },
 };
 // Colour comes from a theme variable (--accent, --line), so it is re-read on
 // start, after a debounced resize and whenever the theme changes - the theme
@@ -15147,10 +16010,14 @@ function _fxResize(){
 }
 function _fxFrame(now){
   if(!_fxDraw || !_fxCtx){ _fxRaf=null; return; }
-  // .matches is read live, so flipping the OS setting takes effect next frame.
-  if(_fxReducedQ && _fxReducedQ.matches){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
+  // Reduced motion: the layer is hidden in CSS, so the loop stops rather than
+  // waking every frame to do nothing; _fxReducedChanged restarts it.
+  if(_fxReducedQ && _fxReducedQ.matches){ _fxRaf=null; return; }
   if(now < _fxPausedUntil){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
-  const dt=Math.min(33, now - (_fxLast||now));
+  if(_fxMinGap && _fxLast && now - _fxLast < _fxMinGap){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
+  // A long gap (a hidden tab) is clamped so nothing jumps; a capped look's
+  // ordinary gap is longer than an uncapped frame, so its clamp is too.
+  const dt=Math.min(_fxMinGap ? 2*_fxMinGap : 33, now - (_fxLast||now));
   _fxLast=now;
   if(!_fxW || !_fxH) _fxApplySize();
   _fxDraw(_fxCtx, _fxW, _fxH, dt);
@@ -15167,9 +16034,12 @@ function _startFxCanvas(spec){
   _fxCtx=_fxCanvas.getContext('2d');
   _fxDraw=spec.draw; _fxOnAlloc=spec.onAlloc||null; _fxOnStop=spec.onStop||null;
   _fxColorVar=spec.colorVar||''; _fxColor='';
+  _fxMinGap=spec.fps ? 1000/spec.fps : 0;
   _fxUpdateColor();
   _fxApplySize();
+  if(_fxReducedQ) _fxReducedQ.removeEventListener('change', _fxReducedChanged);
   _fxReducedQ=window.matchMedia('(prefers-reduced-motion: reduce)');
+  _fxReducedQ.addEventListener('change', _fxReducedChanged);
   if(_fxResizeObs) _fxResizeObs.disconnect();
   if(window.ResizeObserver){
     _fxResizeObs=new ResizeObserver(_fxResize);
@@ -15182,16 +16052,23 @@ function _startFxCanvas(spec){
   }
   if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; }
   _fxLast=0; _fxPausedUntil=0;
-  _fxRaf=requestAnimationFrame(_fxFrame);
+  if(!_fxReducedQ.matches) _fxRaf=requestAnimationFrame(_fxFrame);
+}
+// The OS setting flipped while a look runs: stop, or pick the loop back up.
+function _fxReducedChanged(){
+  if(!_fxDraw) return;
+  if(_fxReducedQ && _fxReducedQ.matches){ if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; } return; }
+  if(!_fxRaf){ _fxLast=0; _fxRaf=requestAnimationFrame(_fxFrame); }
 }
 function _stopFxCanvas(){
   if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; }
+  if(_fxReducedQ){ _fxReducedQ.removeEventListener('change', _fxReducedChanged); _fxReducedQ=null; }
   if(_fxOnStop) _fxOnStop();
   if(_fxResizeTimer){ clearTimeout(_fxResizeTimer); _fxResizeTimer=null; }
   if(_fxResizeObs){ _fxResizeObs.disconnect(); _fxResizeObs=null; }
   window.removeEventListener('resize', _fxResize);
   _fxDraw=null; _fxOnAlloc=null; _fxOnStop=null;
-  _fxColorVar=''; _fxColor='';
+  _fxColorVar=''; _fxColor=''; _fxMinGap=0;
   _fxCanvas=null; _fxCtx=null; _fxW=0; _fxH=0; _fxPausedUntil=0;
 }
 function _allocMatrixCols(w, h){
@@ -15383,6 +16260,7 @@ function _syncLookFx(){
   if(layers === _fxLayers) return;               // nothing to do on most look changes
   _stopFxCanvas();                               // safe even when nothing was running
   _fxEls.forEach(el=>el.remove()); _fxEls=[]; _fxEl=null;
+  _panLayer=null; _panPeriod=0;
   _fxLayers = layers;
   if(layers){
     // One look can mount several layers: the sailboat has three boats (near,
@@ -15401,6 +16279,10 @@ function _syncLookFx(){
       _fxEls.push(_fxEl);
     });
     _fxEl=_fxEls[0];                             // top-most layer, the canvas host
+    // A layer that follows the pan starts where the map already is.
+    _panLayer=_fxEls.find(el=>PAN_LAYERS[el.className]) || null;
+    _panPeriod=_panLayer ? PAN_LAYERS[_panLayer.className] : 0;
+    _syncPanLayer();
     const cls=_fxLayers[0];
     const spec=CANVAS_FX[cls];
     if(spec){
@@ -15542,45 +16424,79 @@ function olSetFolded(li, folded){
   li.classList.toggle('collapsed', folded);
   if(li.hasAttribute('aria-expanded')) li.setAttribute('aria-expanded', folded ? 'false' : 'true');
 }
-// Rows a user can reach with the arrow keys: every treeitem not inside a
-// folded branch, in document order.
-function olVisibleRows(pane){
-  return [...pane.querySelectorAll('.ol-node')].filter(li=>{
-    for(let p=li.parentElement && li.parentElement.closest('.ol-node'); p; p=p.parentElement && p.parentElement.closest('.ol-node'))
-      if(p.classList.contains('collapsed')) return false;
-    return true;
-  });
+// Moving between the rows a user can reach with the arrow keys (every treeitem
+// not inside a folded branch), found by stepping through the tree from the
+// current row. Collecting every visible row on each key press walked all rows
+// and each row's ancestors: slow on a large map with a key held down.
+// A row's child list, when it has children and is not folded.
+function olOpenKids(li){
+  if(li.classList.contains('collapsed')) return null;
+  const ul=li.querySelector(':scope > .ol-sub');
+  return ul && ul.firstElementChild ? ul : null;
 }
-// The keys of the WAI-ARIA tree pattern. Moving selects the node on the canvas
-// too, as a click on the row does, so the outline can drive the map.
-function olKeydown(e){
+function olParentRow(li){ return li.parentElement && li.parentElement.closest('.ol-node'); }
+// The last visible row of li's subtree: li itself when folded or a leaf.
+function olLastVisible(li){
+  for(let ul=olOpenKids(li); ul; ul=olOpenKids(li)) li=ul.lastElementChild;
+  return li;
+}
+function olNextRow(li){
+  const ul=olOpenKids(li); if(ul) return ul.firstElementChild;
+  for(let n=li; n; n=olParentRow(n)) if(n.nextElementSibling) return n.nextElementSibling;
+  return null;
+}
+function olPrevRow(li){
+  return li.previousElementSibling ? olLastVisible(li.previousElementSibling) : olParentRow(li);
+}
+// The keys of the WAI-ARIA tree pattern, over the markup both trees use: a row is
+// `.ol-node`, its children sit in an `.ol-sub` group, the top group is `.ol-tree`.
+// The outline dock and the sidebar's folder tree are the same shape, so they share
+// this walk instead of each owning a copy; what a row MEANS is the four callbacks.
+// `focus` makes a row current (the outline also selects that node on the canvas),
+// `activate` is Enter/Space, `isFolded` and `fold` are the branch state.
+function treeKeydown(e, pane, acts){
   const li=e.target.closest && e.target.closest('.ol-node');
   if(!li || e.target!==li || e.altKey || e.ctrlKey || e.metaKey) return;
-  const pane=e.currentTarget, rows=olVisibleRows(pane), i=rows.indexOf(li);
+  const top=pane.querySelector('.ol-tree');
   const kidsUl=li.querySelector(':scope > .ol-sub');
   const go=to=>{
     if(!to) return;
-    select(to.dataset.id,false); centreOn(to.dataset.id);
-    olMarkSelected(pane, to); to.focus();
+    acts.focus(to);
+    to.focus();
   };
   let handled=true;
   switch(e.key){
-    case 'ArrowDown': go(rows[i+1]); break;
-    case 'ArrowUp':   go(rows[i-1]); break;
-    case 'Home':      go(rows[0]); break;
-    case 'End':       go(rows[rows.length-1]); break;
+    case 'ArrowDown': go(olNextRow(li)); break;
+    case 'ArrowUp':   go(olPrevRow(li)); break;
+    case 'Home':      go(top && top.firstElementChild); break;
+    case 'End':       go(top && top.lastElementChild && olLastVisible(top.lastElementChild)); break;
     case 'ArrowRight':
-      if(kidsUl && li.classList.contains('collapsed')){ _olCollapsed.delete(li.dataset.id); olSetFolded(li, false); }
+      if(kidsUl && acts.isFolded(li)) acts.fold(li, false);
       else if(kidsUl) go(kidsUl.querySelector('.ol-node'));
       break;
     case 'ArrowLeft':
-      if(kidsUl && !li.classList.contains('collapsed')){ _olCollapsed.add(li.dataset.id); olSetFolded(li, true); }
-      else go(li.parentElement.closest('.ol-node'));
+      if(kidsUl && !acts.isFolded(li)) acts.fold(li, true);
+      else go(olParentRow(li));
       break;
-    case 'Enter': case ' ': select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); break;
+    case 'Enter': case ' ': acts.activate(li); break;
     default: handled=false;
   }
   if(handled){ e.preventDefault(); e.stopPropagation(); }
+}
+// The outline's half: a row is a map node, so focusing one selects it on the
+// canvas, and folding is this tab's own view state.
+function olKeydown(e){
+  const pane=e.currentTarget;
+  treeKeydown(e, pane, {
+    isFolded: li => li.classList.contains('collapsed'),
+    fold: (li, folded) => {
+      const id=li.dataset.id;
+      if(folded) _olCollapsed.add(id); else _olCollapsed.delete(id);
+      olSetFolded(li, folded);
+    },
+    focus: li => { select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); },
+    activate: li => { select(li.dataset.id,false); centreOn(li.dataset.id); olMarkSelected(pane, li); },
+  });
 }
 function renderOutline(){
   const pane=document.getElementById('outlinePane');
@@ -15749,6 +16665,27 @@ function closeTab(i){
     _activateTab(Math.max(0, i-1));
   } else if(i<_tabActive) _tabActive--;
   renderTabs();
+}
+// A deleted map's tab goes with it. Left open, it showed a map that no longer
+// exists, and an edit made in it saved the map back.
+function closeTabsFor(id){
+  if(!_tabs.some(t=>t.key===id)) return;
+  const active=_tabs[_tabActive], at=_tabActive;
+  _tabs=_tabs.filter(t=>t.key!==id);
+  if(active && active.key===id){
+    _tabActive=-1;              // force _activateTab to run (its guard skips same-index calls)
+    if(_tabs.length) _activateTab(Math.min(Math.max(0, at-1), _tabs.length-1));
+  } else _tabActive=_tabs.indexOf(active);
+  renderTabs();
+}
+// Every copy of map `id` this tab holds: the open map and the one in its tab.
+// A change made to the stored map has to reach all of them, or the next save
+// of a stale copy undoes it.
+function _mapCopies(id){
+  const out=[];
+  const add=m=>{ if(m && m.id===id && !out.includes(m)) out.push(m); };
+  add(map); _tabs.forEach(t=>add(t.map));
+  return out;
 }
 $('#tabsBtn')?.addEventListener('click',()=>setTabsEnabled(!tabsEnabled));
 document.getElementById('tabNew')?.addEventListener('click',()=>{ if(!tabsEnabled) setTabsEnabled(true); createMap(); });
@@ -16028,7 +16965,8 @@ function applyUiLayout(id){
 // beside the map title at the top-left; clicking it opens a menu whose items
 // cascade like a classic start menu: Maps lists every saved map (click to
 // load), Templates drills down through categories to individual templates
-// (click to create), and Open source links out to GitHub and the MindSpark GPT.
+// (click to create), and Open source links out to GitHub and the MindSpark
+// plugin for ChatGPT.
 let _minimalMenuWired=false;
 function ensureMinimalMenu(){
   const topbar=document.querySelector('.topbar');
@@ -16045,7 +16983,7 @@ function ensureMinimalMenu(){
   menu.id='minimalMenu'; menu.className='minimal-menu'; menu.hidden=true;
   const GH_SVG='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12c0 4.42 2.87 8.17 6.84 9.5.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.89 1.52 2.34 1.08 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.57 9.57 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85V21c0 .27.18.58.69.48A10 10 0 0 0 22 12c0-5.52-4.48-10-10-10z"/></svg>';
   const BRAIN_SVG='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 2a8 8 0 1 1-8 8 8 8 0 0 1 8-8zm-3.5 9.5l3-3 3 3-1.5 1.5-1.5-1.5-1.5 1.5z"/></svg>';
-  // The launcher mirrors the sidebar's icons: the robot is MindSpark GPT, the brain is Memory Studio.
+  // The launcher mirrors the sidebar's icons: the robot is MindSpark for ChatGPT, the brain is Memory Studio.
   const BOT_SVG='<svg viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M11 2h2v3h4a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3h4zM7 7a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1zm2 3a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm6 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM1 10h2v4H1zm20 0h2v4h-2z"/></svg>';
   const BUG_SVG='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm0 2a8 8 0 1 1-8 8 8 8 0 0 1 8-8zm-1 4h2v6h-2zm0 8h2v2h-2z"/></svg>';
   menu.innerHTML=
@@ -16168,7 +17106,7 @@ function minimalSubPlacement(rect, subW, subH, vw, vh, menuLeft, menuRight){
       const at=idx.findIndex(m=>m.id===map.id);
       if(at>=0) idx[at]={...idx[at],...local}; else idx.unshift(local);
     }
-    idx.sort((a,b)=>(b.pinned?1:0)-(a.pinned?1:0)||(b.updated||0)-(a.updated||0));
+    idx.sort(mapOrder);
     const add=item=>{
       const el=document.createElement('button');
       el.type='button'; el.className='mm-item'+(item.active?' active':'');
@@ -16221,7 +17159,7 @@ function minimalSubPlacement(rect, subW, subH, vw, vh, menuLeft, menuRight){
   // Open-source cascade.
   const ghSub=makeSub('minimalGhSub',
     '<a class="mm-item" data-ref="ghRepoLink"><span class="mm-ic">'+GH_SVG+'</span><span class="mm-lbl">GitHub</span></a>'+
-    '<a class="mm-item" data-ref="gptLink"><span class="mm-ic">'+BOT_SVG+'</span><span class="mm-lbl">MindSpark GPT</span></a>'+
+    '<a class="mm-item" data-ref="gptLink"><span class="mm-ic">'+BOT_SVG+'</span><span class="mm-lbl">MindSpark for ChatGPT</span></a>'+
     '<a class="mm-item" data-ref="memoryStudioLink"><span class="mm-ic">'+BRAIN_SVG+'</span><span class="mm-lbl">Mapped it? Now memorize it</span></a>'+
     '<a class="mm-item" data-ref="ghIssueLink"><span class="mm-ic">'+BUG_SVG+'</span><span class="mm-lbl">Report bug</span></a>');
   ghSub.addEventListener('click',e=>{
@@ -17205,6 +18143,7 @@ const PREFS = [
   { key:'mindspark:overviewCollapsed', kind:'pref',      section:'Appearance', label:'Minimap',           show:v=>v==='1' ? 'collapsed' : 'open' },
   { key:'mindspark:zenPinned',         kind:'pref',      section:'Appearance', label:'Zen toolbar',       show:v=>v==='1' ? 'pinned' : 'auto-hide' },
   { key:'mindspark:tabs',              kind:'pref',      section:'Appearance', label:'Tabbed workspace',  show:v=>v==='1' ? 'on' : 'off' },
+  { key:'mindspark:folderFolds',       kind:'pref',      section:'Appearance', label:'Folded folders',    show:v=>{ try{ const a=JSON.parse(v); return Array.isArray(a)&&a.length ? a.length+' folded' : '(none)'; }catch(e){ return '(unreadable)'; } } },
   { key:'mindspark:linkFavicons',      kind:'pref',      section:'Appearance', label:'Link favicons',     show:v=>v==='1' ? 'on' : 'off (default)' },
   { key:'mindspark:prefs:folds',       kind:'pref',      section:'Appearance', label:'Preferences card folds', show:v=>{ try{ return Object.entries(JSON.parse(v)).map(([k,o])=>k+(o?' open':' closed')).join(', '); }catch(e){ return '(unreadable)'; } } },
   { key:'mindspark:sidebarContent',    kind:'pref',      section:'Appearance', label:'Sidebar content',  show:v=>{ if(v==='none') return 'off'; if(v==='quote') return 'Quote only'; if(v==='word') return 'Word only'; return 'Random (default)'; } },
@@ -17792,7 +18731,14 @@ async function _proceedBoot(){
   if(await consumePendingImport()) return;
   try{ const _mid=new URLSearchParams(location.search).get('map'); if(_mid && await loadMap(_mid)) return; }catch(e){ if(window.MINDSPARK_HOST) throw e; }
   let idx=[];
-  try{ idx=await Store.list(); }catch(e){ if(window.MINDSPARK_HOST) throw e; console.warn('could not list maps; starting with an empty list:', e.message); }
+  try{ idx=await Store.list(); }
+  catch(e){
+    if(window.MINDSPARK_HOST) throw e;
+    // Not "no maps": the list could not be read. Starting a blank map here put
+    // a stray "Central Idea" on the server every time it was briefly down.
+    _bootListFailed(e);
+    return;
+  }
   if(idx && idx.length){
     const ok=await loadMap(idx[0].id);
     if(!ok) createMap();
@@ -17818,6 +18764,33 @@ async function _proceedBoot(){
     }
     createMap();
   }
+}
+
+// Boot could not read the list of maps. Say so, keep an empty canvas, and try
+// again on a back-off and when the connection returns. Once it answers, boot
+// carries on as usual, unless the user has started a map meanwhile: then only
+// the sidebar is refreshed.
+let _bootRetryTimer=0, _bootRetries=0;
+function _bootListFailed(e){
+  console.warn('could not list maps:', e && e.message);
+  if(!_bootRetries){
+    toast('Couldn\u2019t load your maps from the server ('+((e && e.message) || e)+'). Retrying\u2026');
+    window.addEventListener('online', _bootRetryNow);
+  }
+  clearTimeout(_bootRetryTimer);
+  _bootRetryTimer=setTimeout(_bootRetryNow, SAVE_RETRY_MS[Math.min(_bootRetries, SAVE_RETRY_MS.length-1)]);
+  _bootRetries++;
+}
+function _bootRetryNow(){
+  clearTimeout(_bootRetryTimer); _bootRetryTimer=0;
+  let idx;
+  return Store.list().then(list=>{ idx=list; }, e=>{ _bootListFailed(e); })
+    .then(async()=>{
+      if(!idx) return;
+      window.removeEventListener('online', _bootRetryNow);
+      _bootRetries=0;
+      if(map) refreshList(); else await proceedBoot();
+    });
 }
 
 function showSharedPill(editable){
@@ -18850,9 +19823,11 @@ function sharedApiUrl(id){
 // no AUTH_SECRET configured it returns 501 and we fall back to legacy capability links.
 const Session = {
   jwt:null, exp:0, id:null, login:null, _pending:null, _off:false,
+  // The identity held now, if it is still good for a minute; never a request.
+  cached(){ return (this.jwt && (Date.now()/1000) < this.exp-60) ? this.jwt : null; },
   async ensure(){
     if(this._off) return null;
-    if(this.jwt && (Date.now()/1000) < this.exp-60) return this.jwt;
+    if(this.cached()) return this.jwt;
     if(this._pending) return this._pending;
     this._pending=(async()=>{
       try{
@@ -18870,10 +19845,19 @@ const Session = {
   clear(){ this.jwt=null; this.exp=0; this.id=null; this.login=null; this._off=false; }
 };
 // All collab Durable-Object calls go through here so they carry the Bearer identity.
+function _collabHeaders(headers, jwt){
+  const out={ ...(headers||{}) };
+  if(jwt) out['Authorization']='Bearer '+jwt;
+  return out;
+}
 async function _collabFetch(url, opts={}){
-  const headers={ ...(opts.headers||{}) };
-  const jwt=await Session.ensure(); if(jwt) headers['Authorization']='Bearer '+jwt;
-  return fetch(url, { ...opts, headers });
+  return fetch(url, { ...opts, headers:_collabHeaders(opts.headers, await Session.ensure()) });
+}
+// For a request that has to leave while the page is closing: nothing is awaited
+// before it is sent, so it goes in this task, with the identity already held,
+// and it is keepalive when its body fits, so it outlives the page.
+function _collabFetchNow(url, opts={}){
+  return fetch(url, { ...opts, keepalive:fitsKeepalive(opts.body), headers:_collabHeaders(opts.headers, Session.cached()) });
 }
 // ---- "Shared with me" library: links you've opened, kept per-browser ----
 function _sharedStore(){ try{ return JSON.parse(localStorage.getItem('mindspark:sharedMaps')||'[]'); }catch(e){ return []; } }
@@ -19164,12 +20148,33 @@ async function _recoverCloudSave(ce){
     return true;
   } finally { map._healing=false; }
 }
+// The shared map whose last edit has not reached the room because a save of it
+// failed. It holds the page like any unsaved edit (hasUnsavedWork), and a network
+// failure is retried on the same back-off as every other save. It used to end at
+// "Save failed": nothing retried it and closing the tab lost it without a prompt.
+let _cloudUnsaved=null, _cloudFails=0, _cloudRetryTimer=0;
+function _cloudSaveSettled(){
+  _cloudUnsaved=null; _cloudFails=0;
+  if(_cloudRetryTimer){ clearTimeout(_cloudRetryTimer); _cloudRetryTimer=0; }
+}
+// `retry` is false when sending the same edit again cannot help (the link no
+// longer grants editing): the edit is still held, but not resent.
+function _cloudSaveFailed(target, retry){
+  _cloudUnsaved=target;
+  if(!retry) return;
+  const ms=SAVE_RETRY_MS[Math.min(_cloudFails, SAVE_RETRY_MS.length-1)];
+  _cloudFails++;
+  clearTimeout(_cloudRetryTimer);
+  _cloudRetryTimer=setTimeout(()=>{ _cloudRetryTimer=0; if(map===target && map._cloudEdit) return _doCloudSave(map._cloudEdit); }, ms);
+}
 async function _doCloudSave(ce, retried){
+  if(_cloudRetryTimer){ clearTimeout(_cloudRetryTimer); _cloudRetryTimer=0; }   // this run is the retry
+  const target=map;
   const url=sharedApiUrl(ce.id);
   if(!url){ $('#saveText').textContent='Save failed'; return; }
   const cur=_shareePayload(map);
   const ops=cloudDiff(map._cloudBase||cur, cur);
-  if(!ops.length){ $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; return; }
+  if(!ops.length){ _cloudSaveSettled(); $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; return; }
   try{
     const r=await _collabFetch(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) });
     if(!r.ok) throw new Error('HTTP '+r.status);
@@ -19179,16 +20184,21 @@ async function _doCloudSave(ce, retried){
     _cloudPollSig = JSON.stringify(res && res.map ? res.map : _shareePayload(map));
     if(res && res.map) _noteCloudRev(r); else _cloudPollRev=null;   // what we hold is that revision
     nudgeCloudPoll();
+    _cloudSaveSettled();
     $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved';
   }catch(e){
     if(!retried && /\b403\b/.test(String(e.message))){
       if(await _recoverCloudSave(ce)) return _doCloudSave(map._cloudEdit, true);
+      _cloudSaveFailed(target, false);
       $('#savePill').classList.remove('saving'); $('#saveText').textContent='Save failed';
       toast('This shared link is out of sync. Ask the map owner for a fresh edit link.');
       return;
     }
-    $('#savePill').classList.remove('saving'); $('#saveText').textContent='Save failed';
-    toast('Couldn\u2019t save shared map: '+(e.message||e));
+    console.warn('shared map save failed:', e && e.message);
+    $('#savePill').classList.remove('saving'); $('#saveText').textContent = _cloudFails ? 'Not saved - retrying' : 'Retrying…';
+    // Said once per run of failures, not on every retry.
+    if(!_cloudFails) toast('Couldn’t save the shared map ('+(e.message||e)+') - retrying. Keep this tab open until it says Saved.');
+    _cloudSaveFailed(target, true);
   }
 }
 function scheduleCloudSave(){
@@ -19200,17 +20210,41 @@ function scheduleCloudSave(){
   clearTimeout(_cloudSaveTimer);
   _cloudSaveTimer=setTimeout(()=>{ _cloudSaveTimer=0; _doCloudSave(ce); }, 1200);
 }
-// Fire any pending cloud edit immediately (used when leaving a shared map): send the
-// diff without adopting back, since we're switching away from this map.
-function flushCloudSave(){
-  if(!_cloudSaveTimer) return;
+// Send any unsaved shared-map edit now: one still waiting out its debounce, or
+// one whose save failed. Used when the page closes and when leaving the map, so
+// it is sent at once and keepalive (_collabFetchNow): an ordinary request made
+// on the way out was cancelled with the page. Nothing is adopted back. If it
+// fails and this map is still open (the user chose to stay), it is held and
+// retried; if the map was left, `announce` says the edit did not make it.
+function flushCloudSave(announce){
+  const pending=!!_cloudSaveTimer || (!!_cloudUnsaved && _cloudUnsaved===map);
   clearTimeout(_cloudSaveTimer); _cloudSaveTimer=0;
-  const ce=map && map._cloudEdit; if(!ce) return;
+  if(_cloudRetryTimer){ clearTimeout(_cloudRetryTimer); _cloudRetryTimer=0; }
+  if(!pending) return;
+  const target=map, ce=target && target._cloudEdit; if(!ce) return;
   const url=sharedApiUrl(ce.id); if(!url) return;
-  const ops=cloudDiff(map._cloudBase||_shareePayload(map), _shareePayload(map));
-  if(!ops.length) return;
-  try{ _collabFetch(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) }).catch(()=>{}); }catch(e){}
+  const sent=_shareePayload(target);
+  const ops=cloudDiff(target._cloudBase||sent, sent);
+  if(!ops.length){ _cloudSaveSettled(); return; }
+  const failed=e=>{
+    console.warn('shared map: the last edit was not saved:', e && e.message);
+    if(map===target) _cloudSaveFailed(target, true);
+    else{ if(_cloudUnsaved===target) _cloudSaveSettled(); if(announce) toast('Your last change to the shared map was not saved ('+((e && e.message) || e)+').'); }
+  };
+  try{
+    _collabFetchNow(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) })
+      .then(r=>{
+        if(!r.ok) throw new Error('HTTP '+r.status);
+        target._cloudBase=_cloneObj(sent);
+        if(_cloudUnsaved===target) _cloudSaveSettled();
+      })
+      .catch(failed);
+  }catch(e){ failed(e); }
 }
+// Back online: a shared-map edit waiting out its back-off goes now.
+window.addEventListener('online', ()=>{
+  if(_cloudRetryTimer && map && map===_cloudUnsaved && map._cloudEdit){ clearTimeout(_cloudRetryTimer); _cloudRetryTimer=0; _doCloudSave(map._cloudEdit); }
+});
 // Polling, so shared maps reflect others' edits without a live session.
 // A fixed 5 s was about 17,000 requests a day for every open tab, each one
 // downloading the whole map. Now the wait grows by half while nothing changes,
@@ -19326,7 +20360,7 @@ function _applySharedMap(id, token, data){
 // banner/read-only state, and clear #shared= from the URL so you can switch straight
 // back to "Your maps" in the same session (no browser back button needed).
 function exitSharedMode(){
-  flushCloudSave();
+  flushCloudSave(true);
   stopCloudPoll();
   const ce=document.getElementById('cloudEditBanner'); if(ce) ce.remove();
   const sb=document.getElementById('sharedBanner'); if(sb) sb.remove();
