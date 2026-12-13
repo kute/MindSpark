@@ -4,9 +4,10 @@
 // (test/outline-keys.test.mjs checks its walk against the plain definition). What
 // is checked here is the sidebar's half: what a row means to it, and that the
 // markup a screen reader gets is the state the view computed.
+import { readFileSync } from 'node:fs';
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadFns, extractFunction } from './helpers/load-app-fns.mjs';
+import { loadFns, loadConst, extractFunction } from './helpers/load-app-fns.mjs';
 import { El, row, group, keyEvent } from './helpers/fake-tree-dom.mjs';
 
 // a
@@ -236,7 +237,7 @@ describe('a menu item that is only sometimes rendered', () => {
 });
 
 describe('the markup a screen reader gets', () => {
-  const { sideRowHtml } = loadFns(['sideRowHtml', 'escapeHtml'], {});
+  const { sideRowHtml } = loadFns(['sideRowHtml', 'escapeHtml', 'safeColor'], { SAFE_COLOR_RE: loadConst('SAFE_COLOR_RE') });
   const folder = (over = {}) => ({ kind: 'folder', id: 'f1', level: 1, label: 'Work', expanded: true, hasKids: true, children: [], ...over });
   const map = (over = {}) => ({ kind: 'map', id: 'm1', level: 1, label: 'Plan', color: '#e0613a', pinned: false, active: false, children: [], ...over });
 
@@ -249,6 +250,19 @@ describe('the markup a screen reader gets', () => {
     assert.match(open, /tabindex="-1"/);
     assert.match(sideRowHtml(folder({ expanded: false })), /aria-expanded="false"/);
     assert.match(sideRowHtml(folder({ expanded: false })), /class="ol-node side-folder collapsed"/);
+  });
+
+  test('a folder row carries a folder icon, hidden from a screen reader', () => {
+    assert.match(sideRowHtml(folder()), /<span class="fold-ic" aria-hidden="true"><\/span><span class="nm">Work</);
+    assert.match(sideRowHtml(folder({ hasKids: false })), /class="fold-ic"/, 'an empty folder too: it has no twist to tell it from a map');
+    assert.doesNotMatch(sideRowHtml(map()), /fold-ic/);
+  });
+
+  test('the icon is the closed folder when folded or empty, the open one otherwise', () => {
+    const css = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+    const rule = sel => { const m = css.match(new RegExp(sel + "[^{]*\\{content:'([^']+)'\\}")); return m && m[1]; };
+    assert.equal(rule(String.raw`#mapList \.folder-row \.fold-ic::before`), '\\1F4C2', 'open');
+    assert.equal(rule(String.raw`#mapList \.ol-node\.collapsed > \.folder-row \.fold-ic::before,\s*#mapList \.folder-row \.ol-twist\.ol-leaf \+ \.fold-ic::before`), '\\1F4C1', 'closed');
   });
 
   test('a leaf folder has no aria-expanded, which is what "not expandable" means', () => {
@@ -272,7 +286,12 @@ describe('the markup a screen reader gets', () => {
     const html = sideRowHtml(map({ label: '<script>x</script>', color: '"><img>' }));
     assert.doesNotMatch(html, /<script>/);
     assert.match(html, /&lt;script&gt;/);
-    assert.match(html, /background:&quot;&gt;&lt;img&gt;/);
+    assert.doesNotMatch(html, /&lt;img|<img/, 'a colour that is not a colour is not written at all');
+    assert.match(html, /background:#e0613a"/, 'the default dot stands in for it');
+    // Escaping keeps a value inside the attribute, not inside the declaration.
+    const css = sideRowHtml(map({ color: 'red;background-image:url(https://x.invalid/t)' }));
+    assert.doesNotMatch(css, /url\(/, 'a second declaration cannot ride in on the colour');
+    assert.match(sideRowHtml(map({ color: '#3a6ea5' })), /background:#3a6ea5"/, 'a real colour still is one');
     assert.match(sideRowHtml(folder({ id: 'a"b' })), /data-folder="a&quot;b"/);
   });
 });

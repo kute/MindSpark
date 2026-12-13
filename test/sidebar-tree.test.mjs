@@ -3,11 +3,11 @@
 // aria numbers are checked here rather than by eye.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadFns, extractFunction } from './helpers/load-app-fns.mjs';
+import { loadFns, loadConst, extractFunction } from './helpers/load-app-fns.mjs';
 
 const { sidebarView, folderTree, folderLookup, sideTreeHtml, takeStoredFolder } = loadFns(
-  ['sidebarView', 'folderTree', 'folderLookup', 'mapOrder', 'sideTreeHtml', 'sideRowHtml', 'escapeHtml', 'takeStoredFolder'],
-  { MAX_FOLDER_DEPTH: 10 },
+  ['sidebarView', 'folderTree', 'folderLookup', 'mapOrder', 'sideTreeHtml', 'sideRowHtml', 'escapeHtml', 'safeColor', 'takeStoredFolder'],
+  { MAX_FOLDER_DEPTH: 10, SAFE_COLOR_RE: loadConst('SAFE_COLOR_RE') },
 );
 
 // Pre-order lines, as "id@level" with a folded folder marked: "a@1! / a/b@2 / a:m@2".
@@ -100,14 +100,8 @@ describe('a folder delete: the folder a surviving map is filed in', () => {
     takeStoredFolder(copy, { id: 'm1' });
     assert.equal('folderId' in copy, false);
   });
-  // The delete itself needs a store and the save queue, so what is pinned here
-  // is that both copies this tab holds take the store's folder: a held save
-  // before it goes back out, and the open map, whose next edit would save it.
-  test('deleteFolderEverywhere settles the held saves and the open map', () => {
-    const src = extractFunction('deleteFolderEverywhere');
-    assert.match(src, /takeStoredFolder\(t, stored\)[^\n]*_runSave\(t\)/, 'before the held save is sent');
-    assert.match(src, /takeStoredFolder\(map, stored\)/, 'and on the open map');
-  });
+  // What the delete does with the copies this tab holds is run against the save
+  // queue in delete-and-shared-saves.test.mjs.
 });
 
 describe('sidebarView - row state', () => {
@@ -129,5 +123,89 @@ describe('sidebarView - row state', () => {
     const view = sidebarView(tree([folder('a', { name: '' })], [map('m1', 'a', { title: '' })]), none, null);
     assert.equal(view[0].label, 'Folder');
     assert.equal(view[0].children[0].label, 'Untitled');
+  });
+});
+
+describe('the folder list the sidebar draws', () => {
+  // `_foldersCache` lives outside the function, so the harness exposes it.
+  function loader(Store, toast = () => {}) {
+    return new Function('Store', 'console', 'toast', `
+      let _foldersCache = [], _foldersUnreadableSaid = false;
+      ${extractFunction('foldersSupported')}
+      ${extractFunction('sideLoadFolders')}
+      return { sideLoadFolders, get cache() { return _foldersCache; } };`)(Store, { warn() {} }, toast);
+  }
+
+  test('is read on every refresh, so a folder made in another tab appears', async () => {
+    let rows = [{ id: 'f1' }];
+    let reads = 0;
+    const l = loader({ listFolders: async () => { reads++; return rows; }, saveFolder() {} });
+    await l.sideLoadFolders();
+    rows = [{ id: 'f1' }, { id: 'f2' }];            // another tab, or a new session
+    await l.sideLoadFolders();
+    assert.equal(reads, 2);
+    assert.deepEqual(l.cache.map(f => f.id), ['f1', 'f2']);
+  });
+
+  test('a failed read keeps the last list that worked', async () => {
+    let fail = false;
+    const l = loader({ listFolders: async () => { if (fail) throw new Error('offline'); return [{ id: 'f1' }]; }, saveFolder() {} });
+    await l.sideLoadFolders();
+    fail = true;
+    await l.sideLoadFolders();
+    assert.deepEqual(l.cache.map(f => f.id), ['f1'], 'drawing no folders would draw every map at the top level');
+  });
+
+  test('refreshList reads the folders alongside the maps, not after them', () => {
+    const src = extractFunction('refreshList');
+    assert.ok(src.indexOf('sideLoadFolders()') < src.indexOf('Store.list()'), 'started before the map list is awaited');
+  });
+
+  test('a folder file that cannot be read is said once, and again only after it was fixed and broke anew', async () => {
+    const said = [];
+    let broken = true;
+    const unreadable = Object.assign(new Error('Your repository\'s _folders.json could not be read'), { unreadable: '_folders.json' });
+    const l = loader({ listFolders: async () => { if (broken) throw unreadable; return [{ id: 'f1' }]; }, saveFolder() {} }, m => said.push(m));
+    await l.sideLoadFolders();
+    await l.sideLoadFolders();
+    assert.equal(said.length, 1, 'every redraw reads the folders; the user hears it once');
+    broken = false; await l.sideLoadFolders();
+    broken = true; await l.sideLoadFolders();
+    assert.equal(said.length, 2);
+  });
+
+  test('a read that merely failed (offline) is not announced', async () => {
+    const said = [];
+    const l = loader({ listFolders: async () => { throw new Error('offline'); }, saveFolder() {} }, m => said.push(m));
+    await l.sideLoadFolders();
+    assert.deepEqual(said, []);
+  });
+});
+
+describe('the counts and the move targets read one folder index', () => {
+  const folders = [
+    { id: 'a', name: 'A', parentId: null, updated: 1 },
+    { id: 'b', name: 'B', parentId: 'a', updated: 1 },
+    { id: 'gone', name: 'Gone', parentId: 'b', updated: 1, deletedAt: 2 },
+    { id: 'c', name: 'C', parentId: null, updated: 1 },
+  ];
+
+  test('a folder counts the maps drawn in it, a deleted subfolder\'s included', () => {
+    const { sideMapCounts } = loadFns(['sideMapCounts'], {});
+    const counts = sideMapCounts(folderTree(folders, [map('m1', 'a'), map('m2', 'b'), map('m3', 'gone'), map('m4')]));
+    assert.deepEqual([...counts].sort(), [['a', 1], ['b', 2]], 'm3 is drawn in b, so "Delete b and its maps" takes it');
+  });
+
+  test('listing where a folder may go builds the index once, not once per folder', () => {
+    const real = loadFns(['folderLookup'], { MAX_FOLDER_DEPTH: 10 }).folderLookup;
+    let built = 0;
+    const { moveTargets } = loadFns(['moveTargets', 'folderTree', 'folderMoveError', 'mapOrder'], {
+      folderLookup: f => { built++; return real(f); },
+      _foldersCache: folders, _sideEntries: new Map(), MAX_FOLDER_DEPTH: 10,
+    });
+    const targets = moveTargets('folder', 'a');
+    assert.equal(built, 1);
+    assert.deepEqual(targets.map(t => t.id), ['c'], 'not itself, not its own subfolder, not where it is');
+    assert.deepEqual(moveTargets('folder', 'b').map(t => t.id), [null, 'c'], 'and the answers are the ones a fresh index gives');
   });
 });
