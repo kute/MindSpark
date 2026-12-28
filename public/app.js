@@ -1934,6 +1934,8 @@ function positionPopup(pop, anchor, opts){
 
 /* ---------- app state ---------- */
 let map=null;                 // current map {id,title,color,rootId,nodes:{}}
+let _pres=null;               // {order, idx, mapId} while presenting; up here because render() and hiddenSet() read it
+let _branchesOpen=false;      // true inside withBranchesOpen(); here for the same reason
 // True while viewing a shared (read-only) map; see ASYNC SHARING. Declared up
 // here, not beside the sharing code, because the boot-time applyUiLayout()
 // reads it: the split layout opens the markdown pane, and toggleMdMode() checks
@@ -2004,6 +2006,8 @@ function _markStage(){
   // value. Re-apply the two things that depend on it, once, now that it's fresh -
   // cheap since this only fires at gesture-settle, not per frame.
   if(typeof updateMinimapViewport==='function') updateMinimapViewport();
+  if(typeof _measureRulerInset==='function') _measureRulerInset();
+  if(typeof _syncScholarRuler==='function') _syncScholarRuler();
   if(typeof repositionNodeBar==='function' && typeof sel!=='undefined' && sel) repositionNodeBar();
 }
 // Keeps whatever map point is currently centred still centred after the stage's
@@ -2049,16 +2053,6 @@ function _reframeSmooth(cx, cy, W1, H1){
   });
   setTimeout(settle, 280);                       // safety net if transitionend doesn't fire
 }
-function _reframeDuring(ms, cx, cy){
-  const now=()=> (window.performance&&performance.now)?performance.now():Date.now();
-  const t0=now();
-  (function step(){
-    const {w:SW,h:SH}=_stageSize();
-    if(SW>1&&SH>1){ view.x=SW/2-cx*view.k; view.y=SH/2-cy*view.k; applyView(); }
-    if(now()-t0<ms) requestAnimationFrame(step);
-    else { _markStage(); saveMapView(); updateMinimap(); }
-  })();
-}
 function applyMapView(saved){
   view.k = isFinite(saved.k) ? saved.k : 1;
   if(isFinite(saved.cx) && isFinite(saved.cy)){
@@ -2093,6 +2087,22 @@ const _zoomSliderEl=$('#zoomSlider'), _mmEl=$('#minimap'), _breadcrumbEl=$('#bre
 // step. Declared ahead of the first applyView() so a boot-time call never
 // reaches it in its temporal dead zone.
 let _panLayer=null, _panPeriod=0;
+// Research-Scholar page-position ruler. The DOM node is created outside
+// LOOK_FX (see _ensureScholarRuler) so LOOK_FX['research-scholar'] keeps its
+// one page-layer entry. State lives here; the geometry helpers below stay
+// pure so tests can load them without a browser.
+let _scholarRuler=null, _rulerEls=null, _rulerTicks=[], _rulerTickDocH=-1, _scholarBounds=null;
+let _rulerAlignKey='';
+let _rulerBranchBox=null, _rulerBranches=[], _rulerBranchInset={top:0, bottom:0};
+let _rulerMediaUnsub=[];
+const _rulerState={
+  vel:0, lastDocPos:null, lastT:0, mode:null, reduced:false,
+  hover:false, drag:false, dragStartY:0, dragMoved:0,
+  ghostActive:false, ghostY:0, zoomIntent:false, zoomTimer:0,
+  zoomP:0, prevPct:-1, prevDigits:[-1,-1,-1], readoutAbove:false,
+  raf:0, lastFrame:0, scrubY:null, syncTick:0, geo:null,
+  introStart:0, introDone:false
+};
 // How far to shift a layer whose pattern repeats every `period` px so it tracks
 // a pan of `y`: always in [0, period), so a layer one period taller than the
 // stage covers it at every offset.
@@ -2112,9 +2122,1146 @@ function panLayerOffset(y, period, dpr){
 function _syncPanLayer(){
   if(_panLayer) _panLayer.style.transform='translate3d(0,'+panLayerOffset(view.y, _panPeriod, window.devicePixelRatio||1)+'px,0)';
 }
+/* ------------------------------------------------------------
+   Research-Scholar page-position ruler.
+
+   Ported from the website's right-edge ruler: a fixed 60px rail
+   with one tick per percent (labelled every fifth), a needle with
+   a rolling three-digit percentage, a bracket marking the visible
+   span, velocity-reactive tick stretch, a hover ghost line,
+   click-to-jump and pointer-drag scrubbing. The map pans instead
+   of scrolling, so the "document" is the vertical extent of the
+   visible nodes (the same bounds the minimap draws): 0% is the
+   viewport centre on the top of the map, 100% on the bottom, and
+   50% is the fit-view default.
+
+   The element is mounted outside LOOK_FX so LOOK_FX['research-scholar']
+   stays ['page-layer']. Geometry, velocity and tick maths are pure
+   helpers so tests can load them with loadFns(); the DOM code below
+   only applies their results.
+   ------------------------------------------------------------ */
+const SCHOLAR_RULER = {
+  railW: 60,
+  edgePad: 12,
+  minorPct: 1,
+  labelPct: 5,
+  minorAlpha: 0.4,
+  majorAlpha: 0.8,
+  labelAlpha: 0.5,
+  minorLen: 10,
+  majorLen: 20,
+  velRadius: 180,
+  velMax: 0.6,
+  needleFadePct: 3,
+  bracketAlpha: 0.1,
+  ghostAlpha: 1,
+  ghostThick: 3,
+  zoomLerp: 10,
+  zoomInDelay: 150,
+  zoomOutDelay: 150,
+  dragLerp: 0.18,
+  jumpDur: 1.25,
+  introDur: 1,
+  introStagger: 0.01,
+  branchGap: 20,
+  branchDock: 3
+};
+const SCHOLAR_RULER_MEDIA = '(pointer: fine) and (hover: hover) and (min-width: 1024px)';
+function clamp01(x){
+  return Math.max(0, Math.min(1, x));
+}
+// Rail geometry from the website: base is the top inset (below a 48px
+// header band), span is the usable rail height, and drift(p) shifts the
+// tick track so progress p stays under the needle.
+function rulerMap(vh, edgePad){
+  const base = 48 + edgePad;
+  const span = Math.max(1, vh - 48 - 2 * edgePad);
+  return {base, span, drift: (p) => base - p * (48 + 2 * edgePad)};
+}
+// Progress of the map viewport along the visible nodes' vertical bounds:
+// 0 when the viewport centre is on minY, 1 when on maxY, 0.5 when centred
+// on the content (the fit-view default). Unlike a scrollbar range this
+// stays meaningful when the whole map fits on screen.
+function rulerDocFraction(centreWorldY, minY, maxY){
+  return clamp01((centreWorldY - minY) / Math.max(1e-6, maxY - minY));
+}
+function rulerFractionToWorldY(f, minY, maxY){
+  return minY + clamp01(f) * (maxY - minY);
+}
+// view.y that puts worldY at the vertical centre of a stage of height stageH.
+function rulerViewYForWorldCentre(worldY, stageH, k){
+  const zoom = k > 0 ? k : 1;
+  return stageH / 2 - worldY * zoom;
+}
+// Rail y -> progress. Hover ghost, click jump, drag scrub and key steps all
+// read the rail through this.
+function rulerYToFraction(y, geom){
+  return clamp01((y - geom.base) / geom.span);
+}
+// Document-space y -> screen y in the tick track. The track is translated so
+// the tick at the current fraction (f * docH) lands right under the needle;
+// that one translation is equivalent to the website's `-scrollY + drift(f)`.
+function rulerTickY(docY, trackY){
+  return docY + trackY;
+}
+// Frame-rate independent velocity smoothing (same 6/s damping as the site).
+function rulerSmoothVelocity(prev, deltaPx, dtSec){
+  const dt = Math.max(0.001, Math.min(0.1, dtSec || 0.016));
+  const raw = deltaPx / dt;
+  return prev + (raw - prev) * (1 - Math.exp(-6 * dt));
+}
+// 0..1 stretch factor for a tick at tickDocY: only ticks within velRadius of
+// the needle react, strongest at the needle, scaled by pan speed (clamped at
+// 3000 px/s so a fling cannot blow the ticks up).
+function rulerTickStretch(tickDocY, needleDocY, velPxS, radius){
+  if(!(radius > 0)) return 0;
+  const d = Math.abs(tickDocY - needleDocY);
+  if(d >= radius) return 0;
+  const speed = clamp01(Math.abs(velPxS) / 3000);
+  const near = 1 - d / radius;
+  return speed * near * near;
+}
+// Tick line style for stretch factor r.
+function rulerTickStyle(r, baseAlpha, velMax){
+  return {
+    scaleX: 1 + velMax * r,
+    opacity: Math.min(1, baseAlpha + 0.6 * r)
+  };
+}
+function rulerNeedleOpacity(f, fadePct){
+  return clamp01(clamp01(f) / Math.max(0.001, fadePct / 100));
+}
+function rulerReadoutAbove(needleY, vh){
+  return needleY > vh - 26;
+}
+function rulerPercent(f){
+  return Math.round(100 * clamp01(f));
+}
+function rulerDigits(pct){
+  return String(Math.max(0, Math.min(100, Math.round(pct)))).padStart(3, '0');
+}
+// Visible-span bracket centred on the needle: the viewport covers vh/docH
+// of the document around fraction f, clamped to the rail.
+function rulerBracketRect(geom, f, docH, vh){
+  const d = Math.max(1, docH);
+  const h = Math.max(1, vh);
+  const height = Math.min(geom.span, (h / d) * geom.span);
+  const rawTop = geom.base + ((clamp01(f) * d - h / 2) / d) * geom.span;
+  const top = Math.max(geom.base, Math.min(geom.base + geom.span - height, rawTop));
+  return {top, height};
+}
+// Click-jump duration in ms: short hops scale down from jumpDur seconds.
+function rulerJumpMs(distPx, vh, jumpDur){
+  return jumpDur * (0.4 + 0.6 * Math.min(1, Math.abs(distPx) / Math.max(1, 2.5 * vh))) * 1000;
+}
+// The website's click-jump easing.
+function rulerEaseOutExpo(t){
+  return t >= 1 ? 1 : 1 - Math.pow(2, -10 * Math.max(0, t));
+}
+// Website mode logic: hidden on mobile user agents or without a fine hover
+// pointer, otherwise visible and reduced motion switches it to the static rail.
+function rulerModeFor(mobileUa, finePointer, reducedMotion){
+  if(mobileUa || !finePointer) return null;
+  return reducedMotion ? 'static' : 'full';
+}
+// All screen-space geometry for one camera state. Kept pure so pan
+// reactivity is testable without a DOM.
+function rulerGeometry(viewY, zoom, stageH, minY, maxY, edgePad){
+  const k = zoom > 0 ? zoom : 1;
+  const vh = Math.max(1, stageH);
+  const centreWorldY = (vh / 2 - viewY) / k;
+  const f = rulerDocFraction(centreWorldY, minY, maxY);
+  const docH = Math.max(1, (maxY - minY) * k);
+  const geom = rulerMap(vh, edgePad);
+  const needleY = geom.base + f * geom.span;
+  const trackY = needleY - f * docH;
+  const bracket = rulerBracketRect(geom, f, docH, vh);
+  return {vh, k, centreWorldY, f, docH, geom, needleY, trackY, bracket};
+}
+
+// The whole map is on screen top to bottom, so there is no position to show.
+// Judged by size, not by where the map is panned to: the rail would otherwise
+// blink in and out while a small map is dragged about.
+function rulerMapFits(docH, vh){
+  return docH <= vh;
+}
+// Spread labels that want to sit at the sorted positions `ys` so no two are
+// closer than `gap` and all stay within lo..hi. When there is no room for all
+// of them an even sample is kept and the rest come back as null.
+function rulerSpread(ys, lo, hi, gap){
+  const out = ys.map(() => null);
+  if(!ys.length || hi < lo) return out;
+  const room = Math.floor((hi - lo) / gap) + 1;
+  const n = Math.min(ys.length, room);
+  const keep = [];
+  for(let i = 0; i < n; i++) keep.push(n === 1 ? 0 : Math.round(i * (ys.length - 1) / (n - 1)));
+  let prev = lo - gap;
+  for(const i of keep){ out[i] = prev = Math.max(ys[i], prev + gap); }
+  let next = hi + gap;
+  for(let j = keep.length - 1; j >= 0; j--){ const i = keep[j]; out[i] = next = Math.min(out[i], next - gap); }
+  return out;
+}
+// Which branch names show while the rail is at rest: the ones on screen, plus
+// the nearest `dock` past each end, which wait at the edge as the website's
+// section names do. Returns a boolean per entry of `ys`.
+function rulerAtRest(ys, lo, hi, dock){
+  const above = ys.filter(y => y < lo).length;
+  const below = ys.filter(y => y > hi).length;
+  return ys.map((y, i) => i >= above - dock && i < ys.length - below + dock);
+}
+
+function _rulerClockNow(){
+  return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+}
+function _rulerMedia(query){
+  try{ return !!(window.matchMedia && window.matchMedia(query).matches); }catch(e){ return false; }
+}
+function _rulerReducedMotion(){ return lookStill(); }
+function _rulerMobileUa(){
+  try{ return /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== 'undefined' && navigator.userAgent) || ''); }catch(e){ return false; }
+}
+// null hides the ruler; 'static' keeps it visible without motion or pointer
+// interaction; 'full' enables the intro ticks, zoom morph, ghost line, click
+// and drag.
+function _rulerMode(){
+  return rulerModeFor(_rulerMobileUa(), _rulerMedia(SCHOLAR_RULER_MEDIA), _rulerReducedMotion());
+}
+function _rulerStageHeight(){
+  try{
+    if(typeof _prevStage !== 'undefined' && _prevStage && _prevStage.h > 1) return _prevStage.h;
+    if(typeof _stageSize === 'function'){
+      const s = _stageSize();
+      if(s && s.h > 1) return s.h;
+    }
+  }catch(e){}
+  const z = (typeof _uiZ === 'function' ? _uiZ() : 1) || 1;
+  const h = (typeof window !== 'undefined' && (window.innerHeight || (document.documentElement && document.documentElement.clientHeight))) || 1;
+  return Math.max(1, h / z);
+}
+function _alignScholarRuler(root){
+  try{
+    let r = null;
+    if(typeof _prevStageRect !== 'undefined' && _prevStageRect && _prevStageRect.width > 1 && _prevStageRect.height > 1){
+      r = _prevStageRect;
+    }else if(typeof stage !== 'undefined' && stage && stage.getBoundingClientRect){
+      r = stage.getBoundingClientRect();
+    }
+    if(!r) return;
+    const z = (typeof _uiZ === 'function' ? _uiZ() : 1) || 1;
+    if(r.width > 1 && r.height > 1){
+      const top = r.top / z, height = r.height / z;
+      const key = top.toFixed(2) + '|' + height.toFixed(2);
+      if(key !== _rulerAlignKey){
+        _rulerAlignKey = key;
+        for(const el of [root, _rulerBranchBox]){
+          if(!el) continue;
+          el.style.top = top + 'px';
+          el.style.height = height + 'px';
+        }
+      }
+    }
+  }catch(e){}
+}
+
+function _resetScholarRulerState(){
+  const st = _rulerState;
+  st.vel = 0;
+  st.lastDocPos = null;
+  st.lastT = 0;
+  st.mode = null;
+  st.reduced = false;
+  st.hover = false;
+  st.drag = false;
+  st.dragStartY = 0;
+  st.dragMoved = 0;
+  st.ghostActive = false;
+  st.ghostY = 0;
+  st.zoomIntent = false;
+  st.zoomP = 0;
+  st.prevPct = -1;
+  st.prevDigits = [-1, -1, -1];
+  st.readoutAbove = false;
+  st.scrubY = null;
+  st.syncTick = 0;
+  st.introStart = 0;
+  st.introDone = false;
+  st.lastFrame = 0;
+}
+function _clearScholarPointer(){
+  const st = _rulerState;
+  if(st.zoomTimer){ clearTimeout(st.zoomTimer); st.zoomTimer = 0; }
+  st.hover = false;
+  st.drag = false;
+  st.dragStartY = 0;
+  st.dragMoved = 0;
+  st.ghostActive = false;
+  st.zoomIntent = false;
+  st.scrubY = null;
+}
+
+function _wireScholarRuler(root){
+  const fullMode = () => _rulerMode() === 'full';
+  const geomNow = () => (_rulerState.geo && _rulerState.geo.geom) ||
+    rulerMap(_rulerStageHeight(), SCHOLAR_RULER.edgePad);
+  const localY = (e) => {
+    const r = root.getBoundingClientRect();
+    const z = (typeof _uiZ === 'function' ? _uiZ() : 1) || 1;
+    return (e.clientY - r.top) / z;
+  };
+  const clampedY = (e) => {
+    const g = geomNow();
+    return Math.max(g.base, Math.min(g.base + g.span, localY(e)));
+  };
+  const scheduleZoomIntent = (on) => {
+    const st = _rulerState;
+    if(st.zoomTimer){ clearTimeout(st.zoomTimer); st.zoomTimer = 0; }
+    st.zoomTimer = setTimeout(() => {
+      st.zoomTimer = 0;
+      if(!fullMode()) return;
+      st.zoomIntent = !!on;
+      if(_scholarRuler) _wakeScholarRuler();
+    }, on ? SCHOLAR_RULER.zoomInDelay : SCHOLAR_RULER.zoomOutDelay);
+  };
+  const inside = (e) => {
+    if(!e) return false;
+    const r = root.getBoundingClientRect();
+    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  };
+
+  root.addEventListener('pointerenter', () => {
+    if(!fullMode()) return;
+    _rulerState.hover = true;
+    scheduleZoomIntent(true);
+    _wakeScholarRuler();
+  });
+  root.addEventListener('pointerleave', () => {
+    if(!fullMode()) return;
+    _rulerState.hover = false;
+    _setScholarGhost(false);
+    if(!_rulerState.drag) scheduleZoomIntent(false);
+    _wakeScholarRuler();
+  });
+  root.addEventListener('pointermove', (e) => {
+    if(!fullMode()) return;
+    const st = _rulerState;
+    const y = clampedY(e);
+    st.hover = true;
+    _setScholarGhost(true, y);
+    if(st.drag){
+      st.dragMoved = Math.max(st.dragMoved, Math.abs(e.clientY - st.dragStartY));
+      _rulerScrubTo(rulerYToFraction(y, geomNow()));
+    }else{
+      _applyScholarRulerFrame();
+    }
+  });
+  root.addEventListener('pointerdown', (e) => {
+    if(!fullMode()) return;
+    if(e.button != null && e.button !== 0) return;
+    e.preventDefault();
+    const st = _rulerState;
+    st.drag = true;
+    st.dragStartY = e.clientY;
+    st.dragMoved = 0;
+    st.scrubY = null;
+    try{ if(root.setPointerCapture) root.setPointerCapture(e.pointerId); }catch(_){}
+    _wakeScholarRuler();
+  });
+  const endDrag = (e, cancelled) => {
+    const st = _rulerState;
+    if(!st.drag) return;
+    st.drag = false;
+    try{
+      if(e && e.pointerId != null && root.hasPointerCapture && root.hasPointerCapture(e.pointerId)) root.releasePointerCapture(e.pointerId);
+    }catch(_){}
+    if(!cancelled && e && st.dragMoved <= 4 && fullMode()){
+      _rulerState.scrubY = null;
+      _rulerJumpTo(rulerYToFraction(clampedY(e), geomNow()));
+    }else if(!cancelled && st.dragMoved > 4 && st.scrubY == null){
+      saveMapView();
+    }
+    if(cancelled || !inside(e)){
+      st.hover = false;
+      st.ghostActive = false;
+      _setScholarGhost(false);
+      scheduleZoomIntent(false);
+    }
+    _wakeScholarRuler();
+  };
+  // Crossing from the rail onto a name must hold the rail open: closing it would
+  // slide the name out from under the pointer on its way to a click.
+  _rulerBranchBox.addEventListener('pointerover', () => {
+    const st = _rulerState;
+    if(st.zoomTimer){ clearTimeout(st.zoomTimer); st.zoomTimer = 0; }
+  });
+  _rulerBranchBox.addEventListener('pointerout', () => { if(!_rulerState.hover && !_rulerState.drag) scheduleZoomIntent(false); });
+  wireNodeButtons(_rulerBranchBox);
+  // Tabbing in opens the rail, which brings every name within reach of Tab.
+  for(const el of [root, _rulerBranchBox]){
+    el.addEventListener('focusin', (e) => { if(e.target.matches(':focus-visible')) scheduleZoomIntent(true); });
+    el.addEventListener('focusout', () => { if(!_rulerState.hover && !_rulerState.drag) scheduleZoomIntent(false); });
+  }
+  root.addEventListener('pointerup', (e) => endDrag(e, false));
+  root.addEventListener('pointercancel', (e) => endDrag(e, true));
+  root.addEventListener('keydown', (e) => {
+    if(!_scholarRuler || isComposingKey(e)) return;
+    if(e.key === 'Tab'){ e.stopPropagation(); return; }   // on to the next control, not a new child topic
+    const g = _rulerState.geo;
+    const cur = g ? g.f : 0.5;
+    let f = null;
+    if(e.key === 'ArrowUp' || e.key === 'ArrowLeft') f = clamp01(cur - 0.01);
+    else if(e.key === 'ArrowDown' || e.key === 'ArrowRight') f = clamp01(cur + 0.01);
+    else if(e.key === 'PageUp') f = clamp01(cur - 0.1);
+    else if(e.key === 'PageDown') f = clamp01(cur + 0.1);
+    else if(e.key === 'Home') f = 0;
+    else if(e.key === 'End') f = 1;
+    if(f == null) return;
+    e.preventDefault();
+    e.stopPropagation();   // or the canvas shortcuts move the selection as well
+    _rulerSetToFraction(f);
+  });
+  // Both sit over the stage but outside it, so its wheel zoom is wired here too.
+  for(const el of [root, _rulerBranchBox]) el.addEventListener('wheel', canvasWheel, {passive:false});
+}
+
+function _ensureScholarRuler(){
+  if(_scholarRuler) return;
+  const root = document.createElement('div');
+  root.id = 'scholar-ruler';
+  root.className = 'scholar-ruler';
+  root.tabIndex = 0;
+  root.setAttribute('role', 'scrollbar');
+  root.setAttribute('aria-controls', 'viewport');
+  root.setAttribute('aria-orientation', 'vertical');
+  root.setAttribute('aria-valuemin', '0');
+  root.setAttribute('aria-valuemax', '100');
+  root.setAttribute('aria-valuenow', '0');
+  root.setAttribute('aria-label', 'Page position');
+  const digitSpans = '0123456789'.split('').map(d => `<span>${d}</span>`).join('');
+  const cols = [0, 1, 2].map(() => `<span class="scholar-digit-col">${digitSpans}</span>`).join('');
+  root.innerHTML =
+    '<div class="scholar-frost" aria-hidden="true"></div>' +
+    '<div class="scholar-track" aria-hidden="true"></div>' +
+    '<div class="scholar-bracket" aria-hidden="true">' +
+      '<span class="scholar-bracket-fill"></span>' +
+      '<span class="scholar-bracket-edge scholar-bracket-top"></span>' +
+      '<span class="scholar-bracket-edge scholar-bracket-bottom"></span>' +
+    '</div>' +
+    '<div class="scholar-needle" aria-hidden="true">' +
+      '<span class="scholar-needle-line"></span>' +
+      '<span class="scholar-readout"><span class="scholar-digits">' + cols + '</span><span class="scholar-pct">%</span></span>' +
+    '</div>' +
+    '<div class="scholar-ghost" aria-hidden="true"><span class="scholar-ghost-line"></span></div>';
+  document.body.appendChild(root);
+  _scholarRuler = root;
+  _rulerTicks = [];
+  _rulerTickDocH = -1;
+  const track = root.querySelector('.scholar-track');
+  // Branch names are real buttons, and a scrollbar's children are invisible to
+  // assistive tech, so they live beside the rail rather than inside it.
+  _rulerBranchBox = document.createElement('nav');
+  _rulerBranchBox.className = 'scholar-branches';
+  _rulerBranchBox.setAttribute('aria-label', 'Main branches');
+  document.body.appendChild(_rulerBranchBox);
+  for(let raw = 0; raw <= 100 + 1e-6; raw += SCHOLAR_RULER.minorPct){
+    const pct = Math.round(100 * raw) / 100;
+    const major = Math.abs(pct % SCHOLAR_RULER.labelPct) < 1e-6;
+    const alpha = major ? SCHOLAR_RULER.majorAlpha : SCHOLAR_RULER.minorAlpha;
+    const tick = document.createElement('div');
+    tick.className = 'scholar-tick' + (major ? ' major' : '');
+    const line = document.createElement('span');
+    line.className = 'scholar-tick-line' + (major ? ' major' : '');
+    line.style.opacity = String(alpha);
+    tick.appendChild(line);
+    let label = null;
+    if(major){
+      label = document.createElement('span');
+      label.className = 'scholar-tick-label';
+      label.textContent = String(pct);
+      label.style.opacity = String(SCHOLAR_RULER.labelAlpha);
+      tick.appendChild(label);
+    }
+    track.appendChild(tick);
+    _rulerTicks.push({
+      pct, major, el: tick, lineEl: line, labelEl: label,
+      docY: 0, alpha, stretched: false, zoomWrote: false
+    });
+  }
+  const fill = root.querySelector('.scholar-bracket-fill');
+  if(fill) fill.style.opacity = String(SCHOLAR_RULER.bracketAlpha);
+  _rulerEls = {
+    track,
+    needle: root.querySelector('.scholar-needle'),
+    readout: root.querySelector('.scholar-readout'),
+    bracket: root.querySelector('.scholar-bracket'),
+    ghost: root.querySelector('.scholar-ghost'),
+    digitCols: Array.from(root.querySelectorAll('.scholar-digit-col'))
+  };
+  _rulerAlignKey='';
+  _resetScholarRulerState();
+  _rulerState.geo = null;
+  _rulerMediaUnsub = [];
+  if(typeof window !== 'undefined' && window.matchMedia){
+    // Reduced motion reaches the ruler through applyLookMotion().
+    for(const q of [SCHOLAR_RULER_MEDIA]){
+      try{
+        const mq = window.matchMedia(q);
+        const onChange = () => { if(_scholarRuler) _syncScholarRuler(); };
+        if(mq.addEventListener){ mq.addEventListener('change', onChange); _rulerMediaUnsub.push(() => mq.removeEventListener('change', onChange)); }
+        else if(mq.addListener){ mq.addListener(onChange); _rulerMediaUnsub.push(() => mq.removeListener(onChange)); }
+      }catch(e){}
+    }
+  }
+  _wireScholarRuler(root);
+}
+
+function _destroyScholarRuler(){
+  _stopScholarRulerAnim();
+  _clearScholarPointer();
+  for(const off of _rulerMediaUnsub){ try{ off(); }catch(e){} }
+  _rulerMediaUnsub = [];
+  if(_scholarRuler) _scholarRuler.remove();
+  if(_rulerBranchBox) _rulerBranchBox.remove();
+  _rulerBranchBox = null;
+  _rulerBranches = [];
+  _scholarRuler = null;
+  _rulerEls = null;
+  _rulerTicks = [];
+  _rulerTickDocH = -1;
+  _rulerAlignKey = '';
+  _rulerState.geo = null;
+  _rulerState.prevPct = -1;
+  _rulerState.prevDigits = [-1, -1, -1];
+  _rulerState.readoutAbove = false;
+  _resetScholarRulerState();
+}
+
+function _showScholarRuler(){
+  for(const el of [_scholarRuler, _rulerBranchBox]) if(el) el.classList.add('is-visible');
+}
+function _hideScholarRuler(){
+  for(const el of [_scholarRuler, _rulerBranchBox]) if(el) el.classList.remove('is-visible');
+}
+
+// Called from applyLook(): mount while research-scholar is active, tear down
+// when another look takes over so no fixed overlay or pointer handler leaks.
+function _syncScholarRulerLook(){
+  const look = document.documentElement.getAttribute('data-look') || 'office';
+  if(look !== 'research-scholar'){ _destroyScholarRuler(); return; }
+  _ensureScholarRuler();
+  _syncRulerBranches();
+  _syncScholarRuler();
+}
+
+function nodeFirstLine(n){
+  return (nodeTextPlain(n.text || '').split('\n').find(t => t.trim()) || '(untitled)').trim();
+}
+// Bring `box` in step with `list`, one button per node ({id, text, name, cls}).
+// Buttons are kept by node id, never rebuilt wholesale: this can run between a
+// press and its release (the press blurs a node editor, which renders), and
+// replacing the pressed button would swallow the click. Returns `list` with
+// each entry's `el`.
+function syncNodeButtons(box, prev, list){
+  const old = new Map(prev.map(b => [b.id, b.el]));
+  const focused = box.contains(document.activeElement) ? document.activeElement : null;
+  const out = list.map((b, i) => {
+    let el = old.get(b.id);
+    if(el) old.delete(b.id);
+    else{
+      el = document.createElement('button');
+      el.type = 'button';
+      el.dataset.id = b.id;
+    }
+    if(el.className !== b.cls) el.className = b.cls;
+    if(el.textContent !== b.text) el.textContent = b.text;
+    if(el.title !== b.name) el.title = b.name;
+    if(box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+    return {...b, el};
+  });
+  for(const el of old.values()) el.remove();
+  if(focused && focused.isConnected && document.activeElement !== focused) focused.focus();
+  return out;
+}
+// A box of such buttons over the canvas: a click glides to the node, and the
+// keys that work a button stay with it. Enter would otherwise add a sibling
+// topic and Space fold the selected one, each cancelling the button's click.
+function wireNodeButtons(box){
+  box.addEventListener('click', (e) => {
+    const el = e.target.closest('button');
+    if(el) glideToNode(el.dataset.id);
+  });
+  box.addEventListener('keydown', (e) => {
+    if(isComposingKey(e)) return;
+    if(e.key === 'Enter' || e.key === ' ' || e.key === 'Tab') e.stopPropagation();
+  });
+}
+
+/* ------------------------------------------------------------
+   IITian look: question numbers in the answer booklet's margin.
+
+   Each main branch is a question and its children are the parts, written in
+   the 64px margin level with their nodes. Two columns, as the map has two
+   sides: left-hand branches in the outer one, right-hand branches beside the
+   rule, so two branches at one height never share a spot.
+   ------------------------------------------------------------ */
+const EXAM_MARGIN = { gap:20, partsFrom:0.9 };
+let _examBox=null, _examItems=[], _examK=0;
+// 0 -> a, 25 -> z, 26 -> aa
+function examLetter(i){
+  let s = '';
+  for(let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(97 + (n - 1) % 26) + s;
+  return s;
+}
+// Number the branches the way the map is read: down the right side, then the
+// left. `branches` are {id, side, x, y, parts}; col 1 is the column by the rule.
+function examQuestions(branches){
+  const down = (a, b) => a.y - b.y || a.x - b.x;
+  const right = branches.filter(b => b.side !== 'left').sort(down);
+  const left = branches.filter(b => b.side === 'left').sort(down);
+  return [...right, ...left].map((b, i) => ({...b, no: i + 1, col: i < right.length ? 1 : 0,
+    parts: b.parts.slice().sort(down).map((p, j) => ({...p, letter: examLetter(j)}))}));
+}
+// Marks go to the right of both columns, so next to an outer-column question
+// they would read as its neighbour's: those carry their number.
+function examMarks(q){
+  return q.marks && (q.col ? q.marks : 'Q' + q.no + ' ' + q.marks);
+}
+// Where everything sits at zoom k, in map-relative px (add the pan). Returns a
+// Map of node id -> y; anything missing from it is not shown. Every question
+// gets a place. A part is written only when zoomed in far enough, and only if
+// it has its own line, so a layout that puts siblings side by side never piles
+// them up. With parts showing, the number goes on the line above the first one.
+function examPlace(questions, k, gap, partsFrom){
+  const at = new Map();
+  for(const col of [0, 1]){
+    const qs = questions.filter(q => q.col === col).map(q => {
+      const parts = k >= partsFrom ? q.parts : [];
+      return {id: q.id, parts, want: parts.length ? parts[0].y * k - gap : q.y * k};
+    }).sort((a, b) => a.want - b.want);
+    const ys = rulerSpread(qs.map(q => q.want), -Infinity, Infinity, gap);
+    qs.forEach((q, i) => at.set(q.id, ys[i]));
+    const parts = qs.flatMap(q => q.parts.map(p => ({id: p.id, y: p.y * k}))).sort((a, b) => a.y - b.y);
+    let last = -Infinity, next = 0;
+    for(const p of parts){
+      while(next < ys.length && ys[next] <= p.y) last = Math.max(last, ys[next++]);
+      const clear = gap * 0.8;
+      if(p.y - last < clear || (next < ys.length && ys[next] - p.y < clear)) continue;
+      at.set(p.id, p.y);
+      last = p.y;
+    }
+  }
+  return at;
+}
+// The open map's questions. Shared by the screen and the PNG export.
+function examFromMap(){
+  const root = map && map.nodes[map.rootId];
+  if(!root || root.collapsed) return [];
+  const mid = n => n.y + (n.h || 40) / 2;
+  return withChildIndex(() => examQuestions(childrenOf(map.rootId).map(id => {
+    const n = map.nodes[id], prog = taskProgress(id);
+    return {id, side: n.side, x: n.x, y: mid(n), name: nodeFirstLine(n),
+      marks: prog.total ? prog.done + '/' + prog.total : '',
+      parts: n.collapsed ? [] : childrenOf(id).map(c => ({id: c, x: map.nodes[c].x, y: mid(map.nodes[c]), name: nodeFirstLine(map.nodes[c])}))};
+  })));
+}
+// Called from applyLook(): mounted for this look, gone with it.
+function _syncExamMarginLook(){
+  const on = document.documentElement.getAttribute('data-look') === 'iitian';
+  if(!on){
+    if(_examBox) _examBox.remove();
+    _examBox = null; _examItems = [];
+    _syncExamHeader();
+    return;
+  }
+  if(!_examBox){
+    _examBox = document.createElement('nav');
+    _examBox.className = 'exam-margin';
+    _examBox.setAttribute('aria-label', 'Questions');
+    wireNodeButtons(_examBox);
+    viewport.after(_examBox);
+  }
+  _syncExamMargin();
+}
+// The answer sheet's header: Roll No. left blank, the map's title as the
+// subject and today's date, written above the first question. It sits on the
+// paper in map space, so it pans and zooms with the map and is never under a
+// floating toolbar. Sizes in map px; the PNG painter draws the same box.
+const EXAM_HEADER = { h:58, gap:34, minW:480, rollW:150, dateW:150 };
+let _examHead=null;
+function examHeaderOn(){
+  return document.documentElement.getAttribute('data-look')==='iitian';
+}
+function examHeaderBox(b){
+  const {h, gap, minW}=EXAM_HEADER;
+  return {left:b.minx, top:b.miny-gap-h, width:Math.max(minW, b.maxx-b.minx), height:h};
+}
+function examHeaderFields(){
+  return [
+    {label:'Roll No.', value:'', width:EXAM_HEADER.rollW},
+    {label:'Subject', value:(map && map.title) || 'Untitled map', width:0},
+    {label:'Date', value:new Date().toLocaleDateString(undefined, {day:'numeric', month:'short', year:'numeric'}), width:EXAM_HEADER.dateW},
+  ];
+}
+function _syncExamHeader(){
+  const b=_examBox && visibleBounds();
+  if(!b){ if(_examHead){ _examHead.remove(); _examHead=null; } return; }
+  if(!_examHead){
+    _examHead=document.createElement('div');
+    _examHead.className='exam-head';
+    _examHead.setAttribute('aria-hidden', 'true');   // the title and date are said elsewhere
+    for(const f of examHeaderFields()){
+      const cell=document.createElement('div');
+      cell.className='exam-field';
+      if(f.width) cell.style.flex='0 0 '+f.width+'px';
+      cell.innerHTML='<span class="exam-label"></span><span class="exam-value"></span>';
+      cell.firstChild.textContent=f.label;
+      _examHead.appendChild(cell);
+    }
+  }
+  if(_examHead.parentNode!==viewport) viewport.appendChild(_examHead);
+  const box=examHeaderBox(b), s=_examHead.style;
+  s.left=box.left+'px'; s.top=box.top+'px'; s.width=box.width+'px'; s.height=box.height+'px';
+  examHeaderFields().forEach((f, i)=>{
+    const v=_examHead.children[i].lastChild;
+    if(v.textContent!==f.value) v.textContent=f.value;
+  });
+}
+// After every render: names, order, progress or heights may have changed.
+function _syncExamMargin(){
+  if(!_examBox) return;
+  _syncExamHeader();
+  const qs = examFromMap();
+  _examItems = syncNodeButtons(_examBox, _examItems, qs.flatMap(q => [
+    {id: q.id, text: 'Q' + q.no, name: q.name, cls: 'exam-q exam-col' + q.col, q},
+    ...q.parts.map(p => ({id: p.id, text: '(' + p.letter + ')', name: p.name, cls: 'exam-part exam-col' + q.col}))
+  ]));
+  for(const it of _examItems){
+    if(it.q){
+      const marks = examMarks(it.q);
+      if((it.el.dataset.marks || '') !== marks) it.el.dataset.marks = marks;
+      it.el.setAttribute('aria-label', 'Question ' + it.q.no + ': ' + it.name + (it.q.marks ? ', ' + it.q.marks.replace('/', ' of ') + ' tasks done' : ''));
+    }else{
+      // The questions are the Tab stops; a stop per part would put the whole
+      // map in the tab order a second time.
+      it.el.tabIndex = -1;
+      it.el.setAttribute('aria-label', it.name);
+    }
+  }
+  _examK = 0;
+  _placeExamMargin();
+}
+// Every applyView(). A pan moves one element; the marks inside it are placed
+// again only when the zoom or the map changed.
+function _placeExamMargin(){
+  if(!_examBox) return;
+  _examBox.style.transform = `translate3d(0, ${view.y}px, 0)`;
+  if(view.k === _examK) return;
+  _examK = view.k;
+  // Marks are written past the rule, where a zoomed-out map's topics sit (on a
+  // phone the fitted map starts right there), so they come with the parts.
+  _examBox.classList.toggle('exam-zoomed', view.k >= EXAM_MARGIN.partsFrom);
+  const at = examPlace(_examItems.filter(it => it.q).map(it => it.q), view.k, EXAM_MARGIN.gap, EXAM_MARGIN.partsFrom);
+  for(const it of _examItems){
+    const y = at.get(it.id);
+    it.el.style.visibility = y == null ? 'hidden' : 'visible';
+    if(y != null) it.el.style.transform = `translate3d(0, ${y}px, 0) translateY(-50%)`;
+  }
+}
+
+// The root's visible children, top to bottom, as buttons beside the rail. Runs
+// after every render.
+function _syncRulerBranches(){
+  const box = _rulerBranchBox;
+  if(!box) return;
+  let list = [];
+  if(map && map.nodes[map.rootId] && !map.nodes[map.rootId].collapsed){
+    list = childrenOf(map.rootId).map(id => {
+      const n = map.nodes[id];
+      return {id, y: n.y + (n.h || 40) / 2, name: nodeFirstLine(n)};
+    }).sort((a, b) => a.y - b.y);
+  }
+  _rulerBranches = syncNodeButtons(box, _rulerBranches, list.map(b => ({...b, text: b.name, cls: 'scholar-branch'})));
+  _measureRulerInset();
+}
+// The floating layouts park toolbars, the minimap or the hint over the rail's
+// column. Keep the names clear of whichever of them is there. Measured when the
+// map or the stage changes, never per frame: it forces a layout.
+function _measureRulerInset(){
+  const box = _rulerBranchBox;
+  if(!box || !_rulerBranches.length) return;
+  const b = box.getBoundingClientRect();
+  if(!(b.width > 1)) return;
+  const z = (typeof _uiZ === 'function' ? _uiZ() : 1) || 1;
+  const inset = {top: 0, bottom: 0};
+  for(const s of ['.topbar', '.rail-float', '.zoom-row', '#overview', '#hint']){
+    const el = document.querySelector(s);
+    if(!el) continue;
+    const r = el.getBoundingClientRect();
+    if(!(r.width > 1) || r.right <= b.left || r.bottom <= b.top || r.top >= b.bottom) continue;
+    if((r.top + r.bottom) / 2 < (b.top + b.bottom) / 2) inset.top = Math.max(inset.top, (r.bottom - b.top) / z);
+    else inset.bottom = Math.max(inset.bottom, (b.bottom - r.top) / z);
+  }
+  _rulerBranchInset = inset;
+}
+function _placeRulerBranches(g, L){
+  const list = _rulerBranches, b = _scholarBounds;
+  if(!list.length || !b) return;
+  const {geom, vh, docH, trackY} = g;
+  const gap = SCHOLAR_RULER.branchGap;
+  const lo = Math.max(geom.base, _rulerBranchInset.top + gap);
+  const hi = Math.min(geom.base + geom.span, vh - _rulerBranchInset.bottom - gap);
+  const fr = list.map(n => rulerDocFraction(n.y, b.minY, b.maxY));
+  // At rest a name rides with the ticks; with the rail opened out it stands at
+  // the branch's own percentage.
+  const travel = fr.map(f => rulerTickY(f * docH, trackY));
+  const shown = rulerAtRest(travel, lo, hi, SCHOLAR_RULER.branchDock);
+  const at = [];
+  shown.forEach((on, i) => { if(on) at.push(i); });
+  const restAt = rulerSpread(at.map(i => travel[i]), lo, hi, gap);
+  const rest = list.map(() => null);
+  at.forEach((i, j) => { rest[i] = restAt[j]; });
+  const open = rulerSpread(fr.map(f => geom.base + f * geom.span), lo, hi, gap);
+  list.forEach((n, i) => {
+    const a = rest[i], o = open[i];
+    const from = a != null ? a : (o != null ? o : 0), to = o != null ? o : from;
+    const alpha = (a != null ? 1 - L : 0) + (o != null ? L : 0);
+    n.el.style.transform = `translate3d(0, ${from + (to - from) * L}px, 0) translateY(-50%)`;
+    n.el.style.opacity = String(alpha);
+    n.el.style.visibility = alpha > 0.05 ? 'visible' : 'hidden';   // a faded name is not a click or Tab target
+  });
+}
+function glideToNode(id){
+  const n = map && map.nodes[id];
+  if(!n) return;
+  _rulerState.scrubY = null;
+  select(id, false);
+  const {w: SW, h: SH} = _stageSize();
+  const x = SW / 2 - (n.x + (n.w || 120) / 2) * view.k;
+  const y = rulerViewYForWorldCentre(n.y + (n.h || 40) / 2, SH, view.k);
+  animateViewTo({x, y, k: view.k}, rulerJumpMs(y - view.y, SH, SCHOLAR_RULER.jumpDur), saveMapView, rulerEaseOutExpo);
+}
+
+function _placeScholarTicks(docH){
+  for(const t of _rulerTicks){
+    t.docY = (t.pct / 100) * docH;
+    t.el.style.top = t.docY + 'px';
+  }
+}
+
+function _rulerViewYForFraction(f){
+  const b = _scholarBounds;
+  if(!b) return null;
+  const worldY = rulerFractionToWorldY(f, b.minY, b.maxY);
+  const y = rulerViewYForWorldCentre(worldY, _rulerStageHeight(), view.k || 1);
+  return isFinite(y) ? y : null;
+}
+function _rulerScrubTo(f){
+  const y = _rulerViewYForFraction(f);
+  if(y == null || !isFinite(y)) return;
+  cancelAnimationFrame(_viewAnimRAF);
+  _rulerState.scrubY = y;
+  _wakeScholarRuler();
+}
+function _rulerSetToFraction(f){
+  const y = _rulerViewYForFraction(f);
+  if(y == null || !isFinite(y)) return;
+  cancelAnimationFrame(_viewAnimRAF);
+  _rulerState.scrubY = null;
+  view.y = y;
+  applyView();
+  saveMapView();
+}
+function _rulerJumpTo(f){
+  const y = _rulerViewYForFraction(f);
+  if(y == null || !isFinite(y)) return;
+  const g = _rulerState.geo;
+  const vh = g ? g.vh : _rulerStageHeight();
+  _rulerState.scrubY = null;
+  animateViewTo({x: view.x, y, k: view.k}, rulerJumpMs(y - view.y, vh, SCHOLAR_RULER.jumpDur), saveMapView, rulerEaseOutExpo);
+}
+
+function _setScholarGhost(active, y){
+  const els = _rulerEls;
+  if(!els || !els.ghost) return;
+  const st = _rulerState;
+  st.ghostActive = !!active && st.mode === 'full';
+  if(active && y != null) st.ghostY = y;
+  if(st.ghostActive){
+    els.ghost.style.transform = `translate3d(0, ${st.ghostY}px, 0)`;
+    els.ghost.style.opacity = String(SCHOLAR_RULER.ghostAlpha * (0.2 + 0.8 * st.zoomP));
+  }else{
+    els.ghost.style.opacity = '0';
+  }
+}
+
+function _wakeScholarRuler(){
+  const st = _rulerState;
+  if(st.raf || !_scholarRuler) return;
+  st.raf = requestAnimationFrame(_rulerFrameScholar);
+}
+function _stopScholarRulerAnim(){
+  const st = _rulerState;
+  if(st.raf){ cancelAnimationFrame(st.raf); st.raf = 0; }
+  st.lastFrame = 0;
+}
+
+function _applyScholarRulerFrame(nowArg){
+  const st = _rulerState;
+  const g = st.geo;
+  const els = _rulerEls;
+  if(!g || !els) return;
+  const {geom, docH, f, vh, trackY} = g;
+  const full = st.mode === 'full';
+  const L = full ? st.zoomP : 0;
+  _placeRulerBranches(g, L);
+  if(els.bracket){
+    const br = rulerBracketRect(geom, f, docH, vh);
+    els.bracket.style.transform = `translate3d(0, ${br.top}px, 0)`;
+    els.bracket.style.height = br.height + 'px';
+    els.bracket.style.opacity = String(L);
+  }
+  if(els.ghost){
+    if(full && st.ghostActive){
+      els.ghost.style.transform = `translate3d(0, ${st.ghostY}px, 0)`;
+      els.ghost.style.opacity = String(SCHOLAR_RULER.ghostAlpha * (0.2 + 0.8 * L));
+    }else{
+      els.ghost.style.opacity = '0';
+    }
+  }
+  const now = nowArg != null ? nowArg : _rulerClockNow();
+  const introActive = full && !st.introDone && st.introStart > 0;
+  const introDur = SCHOLAR_RULER.introDur * 1000;
+  const introStagger = SCHOLAR_RULER.introStagger * 1000;
+  const elapsed = introActive ? Math.max(0, now - st.introStart) : 0;
+  let introAllDone = true;
+  const needleDocY = f * docH;
+  const vel = full && st.introDone ? st.vel : 0;
+  for(let i = 0; i < _rulerTicks.length; i++){
+    const t = _rulerTicks[i];
+    const screenY = rulerTickY(t.docY, trackY);
+    if(full){
+      if(L > 0 || t.zoomWrote){
+        const railY = geom.base + (t.pct / 100) * geom.span;
+        t.el.style.transform = L > 0
+          ? `translate3d(0, ${L * (railY - screenY)}px, 0)`
+          : '';
+        t.zoomWrote = L > 0;
+      }
+    }else if(t.zoomWrote){
+      t.el.style.transform = '';
+      t.zoomWrote = false;
+    }
+    if(introActive){
+      const p = clamp01(introDur > 0 ? (elapsed - i * introStagger) / introDur : 1);
+      const e = 1 - Math.pow(1 - p, 3);
+      t.lineEl.style.transform = `scaleX(${e})`;
+      t.lineEl.style.opacity = String(t.alpha * e);
+      t.stretched = true;
+      if(p < 1) introAllDone = false;
+    }else if(full && st.introDone){
+      const r = rulerTickStretch(t.docY, needleDocY, vel, SCHOLAR_RULER.velRadius);
+      if(r > 0.0001){
+        const style = rulerTickStyle(r, t.alpha, SCHOLAR_RULER.velMax);
+        t.lineEl.style.transform = `scaleX(${style.scaleX})`;
+        t.lineEl.style.opacity = String(style.opacity);
+        t.stretched = true;
+      }else if(t.stretched){
+        t.lineEl.style.transform = 'scaleX(1)';
+        t.lineEl.style.opacity = String(t.alpha);
+        t.stretched = false;
+      }
+    }else if(t.stretched){
+      t.lineEl.style.transform = 'scaleX(1)';
+      t.lineEl.style.opacity = String(t.alpha);
+      t.stretched = false;
+    }
+  }
+  if(introActive && introAllDone) st.introDone = true;
+}
+
+function _rulerChaseScrub(dt){
+  const st = _rulerState;
+  if(st.scrubY == null) return false;
+  const ease = 1 - Math.pow(1 - SCHOLAR_RULER.dragLerp, Math.min(3, dt * 60));
+  const diff = st.scrubY - view.y;
+  if(Math.abs(diff) < 0.25){
+    view.y = st.scrubY;
+    st.scrubY = null;
+    applyView();
+    if(!st.drag) saveMapView();
+    return false;
+  }
+  view.y += diff * ease;
+  applyView();
+  return true;
+}
+
+function _rulerFrameScholar(now){
+  const st = _rulerState;
+  st.raf = 0;
+  if(!_scholarRuler || st.mode !== 'full' || !st.geo){
+    st.lastFrame = 0;
+    return;
+  }
+  const prev = st.lastFrame || now;
+  const dt = Math.max(0.001, Math.min(0.1, (now - prev) / 1000));
+  st.lastFrame = now;
+  const target = (st.zoomIntent || st.drag) ? 1 : 0;
+  if(st.reduced){
+    st.vel = 0;
+    st.zoomP = 0;
+    _applyScholarRulerFrame(now);
+    st.lastFrame = 0;
+    return;
+  }
+  const syncBefore = st.syncTick || 0;
+  _rulerChaseScrub(dt);
+  if((st.syncTick || 0) === syncBefore){
+    st.vel *= Math.exp(-6 * dt);
+    if(Math.abs(st.vel) < 0.5) st.vel = 0;
+  }
+  st.zoomP += (target - st.zoomP) * (1 - Math.exp(-SCHOLAR_RULER.zoomLerp * dt));
+  if(target === 0 && st.zoomP < 5e-4) st.zoomP = 0;
+  if(target === 1 && st.zoomP > 0.9995) st.zoomP = 1;
+  _applyScholarRulerFrame(now);
+  const introActive = !st.introDone && st.introStart > 0;
+  if(introActive || st.vel !== 0 || st.zoomP !== target || st.scrubY != null) _wakeScholarRuler();
+  else st.lastFrame = 0;
+}
+
+function _syncScholarRuler(){
+  const root = _scholarRuler;
+  if(!root) return;
+  const st = _rulerState;
+  const mode = _rulerMode();
+  const now = _rulerClockNow();
+  const b = _scholarBounds;
+  const vh = _rulerStageHeight();
+  if(!mode || !map || !b || !(b.maxY > b.minY) || rulerMapFits((b.maxY - b.minY) * view.k, vh)){
+    _hideScholarRuler();
+    _clearScholarPointer();
+    st.mode = null;
+    st.reduced = false;
+    st.vel = 0;
+    st.zoomP = 0;
+    st.lastDocPos = null;
+    st.lastT = 0;
+    st.introStart = 0;
+    st.introDone = false;
+    _applyScholarRulerFrame(now);
+    _stopScholarRulerAnim();
+    return;
+  }
+  const appearing = !root.classList.contains('is-visible');
+  _showScholarRuler();
+  _alignScholarRuler(root);
+  if(appearing) _measureRulerInset();   // nothing to measure against while it was hidden
+  const geo = rulerGeometry(view.y, view.k, vh, b.minY, b.maxY, SCHOLAR_RULER.edgePad);
+  const {f, docH, geom, needleY, trackY} = geo;
+  const els = _rulerEls;
+  const reduced = mode === 'static';
+  if(st.mode !== mode){
+    if(reduced) _clearScholarPointer();
+    st.mode = mode;
+    st.reduced = reduced;
+    st.lastDocPos = null;
+    st.vel = 0;
+    if(reduced){
+      st.introStart = 0;
+      st.introDone = true;
+    }else{
+      st.introStart = now;
+      st.introDone = false;
+    }
+  }else{
+    st.reduced = reduced;
+    if(mode === 'full' && !st.introDone && !st.introStart) st.introStart = now;
+  }
+  const dt = st.lastT ? Math.max(0.001, Math.min(0.1, (now - st.lastT) / 1000)) : 0.016;
+  const docPos = f * docH;
+  if(reduced){
+    st.vel = 0;
+    st.lastDocPos = null;
+  }else{
+    if(st.lastDocPos != null){
+      const delta = docPos - st.lastDocPos;
+      if(Math.abs(delta) > 0.0001) st.vel = rulerSmoothVelocity(st.vel, delta, dt);
+    }
+    st.lastDocPos = docPos;
+  }
+  st.lastT = now;
+  st.syncTick = (st.syncTick || 0) + 1;
+  st.geo = {vh, docH, f, needleY, geom, trackY, reduced};
+  if(els && els.track){
+    els.track.style.height = docH + 'px';
+    els.track.style.transform = `translate3d(0, ${trackY}px, 0)`;
+  }
+  if(_rulerTickDocH !== docH){
+    _rulerTickDocH = docH;
+    _placeScholarTicks(docH);
+  }
+  if(els && els.needle){
+    els.needle.style.transform = `translate3d(0, ${needleY}px, 0)`;
+    els.needle.style.opacity = String(rulerNeedleOpacity(f, SCHOLAR_RULER.needleFadePct));
+  }
+  if(els && els.readout){
+    const above = rulerReadoutAbove(needleY, vh);
+    if(above !== st.readoutAbove){
+      st.readoutAbove = above;
+      els.readout.style.top = above ? '-14px' : '4px';
+    }
+  }
+  const pct = rulerPercent(f);
+  if(pct !== st.prevPct){
+    st.prevPct = pct;
+    root.setAttribute('aria-valuenow', String(pct));
+    const digits = rulerDigits(pct);
+    if(els && els.digitCols){
+      for(let i = 0; i < 3; i++){
+        const d = digits.charCodeAt(i) - 48;
+        if(st.prevDigits[i] === d) continue;
+        st.prevDigits[i] = d;
+        const col = els.digitCols[i];
+        if(col) col.style.transform = `translateY(${-d}em)`;
+      }
+    }
+  }
+  if(reduced){
+    st.zoomP = 0;
+    st.ghostActive = false;
+    _applyScholarRulerFrame(now);
+    _stopScholarRulerAnim();
+  }else{
+    _applyScholarRulerFrame(now);
+    const target = (st.zoomIntent || st.drag) ? 1 : 0;
+    const introActive = !st.introDone && st.introStart > 0;
+    if(introActive || st.vel !== 0 || st.zoomP !== target || st.scrubY != null) _wakeScholarRuler();
+  }
+}
+
+
+// While the canvas is panned or zoomed it is its own compositor layer, so a frame
+// moves a finished picture. Without one the browser painted every topic and its
+// shadow again each time: 167 ms a frame with 400 topics in view, against 17 ms.
+// Not permanent (it once was): a kept layer is scaled as a picture, so text would
+// stay soft after a zoom. Letting go once the canvas rests draws it sharp again.
+// Every movement goes through applyView(), and a single call (a fit, a map being
+// opened) is not a movement: the layer starts with the second in quick succession.
+const CANVAS_REST_MS=180;
+let _canvasMovedAt=-Infinity, _canvasRestTimer=0;
+function markCanvasMoving(){
+  const now=performance.now(), moving=now-_canvasMovedAt<250;
+  _canvasMovedAt=now;
+  if(!moving && !_canvasRestTimer) return;
+  if(!_canvasRestTimer) viewport.style.willChange='transform';
+  clearTimeout(_canvasRestTimer);
+  _canvasRestTimer=setTimeout(()=>{ _canvasRestTimer=0; viewport.style.willChange=''; }, CANVAS_REST_MS);
+}
 function applyView(){
+  markCanvasMoving();
   viewport.style.transform=`translate(${view.x}px,${view.y}px) scale(${view.k})`;
   _syncPanLayer();
+  _syncScholarRuler();
+  _placeExamMargin();
   if(zoomVal) zoomVal.textContent=Math.round(view.k*100)+'%';
   if(_zoomSliderEl) _zoomSliderEl.value=Math.round(Math.min(300,Math.max(10,view.k*100)));
   // Keep the (in-viewport) node toolbar at a constant on-screen size AND a
@@ -2265,6 +3412,7 @@ function announceSelection(id){
 }
 
 function render(){
+  if(!_branchesOpen && presentingMap()) return withBranchesOpen(render);
   // The Build Prompt panel is bound to one map. Switching maps (or closing the
   // map) leaves it showing the previous map's branch, and select() cannot catch
   // that because the same node ids are usually valid in both maps.
@@ -3031,34 +4179,6 @@ function containsMath(text){
   if(!text || text.indexOf('$')<0) return false;
   return new RegExp(MATH_DELIM_RE.source).test(text);
 }
-// Render `text` into `container`, converting $...$ / $$...$$ to MathML while
-// passing the surrounding text through the normal (sanitized) rendering path.
-function appendMathAware(container, text){
-  const re=new RegExp(MATH_DELIM_RE.source,'g');
-  let last=0, m;
-  const plain=(str)=>{
-    if(!str) return;
-    if(hasInlineMarkup(str)){
-      const span=document.createElement('span');
-      span.innerHTML=sanitizeInlineHTML(str);
-      autoLinkPlainTextNodes(span);
-      while(span.firstChild) container.appendChild(span.firstChild);
-    } else { appendTextWithLinks(container, str); }
-  };
-  while((m=re.exec(text))){
-    plain(text.slice(last, m.index));
-    const tex = m[1]!=null ? m[1] : m[2];
-    const display = m[1]!=null;
-    let mathml=null; try{ mathml=latexToMathML(tex, display); }catch(e){ mathml=null; }
-    if(mathml){
-      const tmp=document.createElement('span');
-      tmp.innerHTML = mathml;                 // HTML5 parses <math> as MathML foreign content
-      while(tmp.firstChild) container.appendChild(tmp.firstChild);
-    } else { container.appendChild(document.createTextNode(m[0])); }
-    last = m.index + m[0].length;
-  }
-  plain(text.slice(last));
-}
 
 // Render text that may contain BOTH inline formatting/markup AND $...$ math.
 // Math is extracted first into placeholder tokens (so its contents are never
@@ -3693,10 +4813,9 @@ function zebraDepth(){
   }
   return d;
 }
-function countDesc(id){let c=0;const walk=i=>childrenOf(i).forEach(k=>{c++;walk(k)});walk(id);return c;}
 // One O(n) post-order pass computing, for every node: descendant count (desc),
 // and task done/total among descendants (tdone/ttot). render() uses these instead
-// of calling countDesc()/taskProgress() per node, which were each O(subtree) and
+// of calling taskProgress() and the like per node, which is O(subtree) and
 // made a full render O(n²) - the real cost when expanding a large map.
 function computeRollups(){
   const desc=Object.create(null), tdone=Object.create(null), ttot=Object.create(null);
@@ -3725,7 +4844,7 @@ function hiddenSet(){
   const seen=new Set();   // a loop can never recurse forever (see repairTree)
   const walk=(id, hide)=>{
     if(seen.has(id)) return; seen.add(id);
-    const newHide = hide || !!map.nodes[id]?.collapsed;
+    const newHide = hide || (!_pres && !!map.nodes[id]?.collapsed);   // a presentation shows every branch
     const kids=idx[id]; if(!kids) return;
     for(const c of kids){ if(newHide) h.add(c); walk(c, newHide); }
   };
@@ -3736,190 +4855,6 @@ function hiddenSet(){
 /* ============================================================
    LAYOUT - tidy tree, supports balanced / right / down
    ============================================================ */
-const HGAP=70, VGAP=22, DOWN_HGAP=38, DOWN_VGAP=70;
-
-// ===== Global overlap avoidance =====
-// Nudge overlapping nodes apart with minimum displacement, moving whole
-// subtrees so branch structure stays intact. The `anchorId` subtree is held
-// fixed (the node just added / moved); everything overlapping it is pushed away.
-// Preserves manual arrangement - only acts where boxes actually collide.
-function _nbox(id){ const n=map.nodes[id]; return {x:n.x, y:n.y, w:n.w||120, h:n.h||40}; }
-function _overlap(a,b,gap){
-  return a.x < b.x+b.w+gap && a.x+a.w+gap > b.x && a.y < b.y+b.h+gap && a.y+a.h+gap > b.y;
-}
-function _subtreeSet(id){ const s=new Set([id]); const w=i=>childrenOf(i).forEach(c=>{s.add(c);w(c);}); w(id); return s; }
-function shiftSubtreeBy(id,dx,dy){ const n=map.nodes[id]; if(!n) return; n.x+=dx; n.y+=dy; childrenOf(id).forEach(c=>shiftSubtreeBy(c,dx,dy)); }
-function resolveOverlaps(anchorId){
-  if(!map) return;
-  const GAP=16;
-  const _lo = map.layout||'balanced';
-  const vertical = _lo!=='down' && _lo!=='up';
-  const hidden=hiddenSet();
-  const ids=Object.keys(map.nodes).filter(id=>!hidden.has(id));
-  if(ids.length < 2) return;
-  const anchorSet = anchorId ? _subtreeSet(anchorId) : new Set();
-  // Cache boxes per iteration to avoid recomputing _nbox for same id many times
-  let iterations=0;
-  while(iterations++ < 40){
-    let movedAny=false;
-    // Build cache for this iteration
-    const boxCache = new Map();
-    const getBox = id => {
-      if(!boxCache.has(id)) boxCache.set(id, _nbox(id));
-      return boxCache.get(id);
-    };
-    // Spatial hash: bucket by 200px cells to prune distant pairs
-    const cellSize = 260;
-    const buckets = new Map();
-    for(const id of ids){
-      const b=getBox(id);
-      const cx=Math.floor((b.x+b.w/2)/cellSize), cy=Math.floor((b.y+b.h/2)/cellSize);
-      const key=cx+','+cy;
-      if(!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(id);
-    }
-    const checked = new Set();
-    const checkPair = (A,B)=>{
-      const key = A<B ? A+','+B : B+','+A;
-      if(checked.has(key)) return;
-      checked.add(key);
-      if(map.nodes[A].parent===B || map.nodes[B].parent===A) return;
-      const a=getBox(A), b=getBox(B);
-      if(!_overlap(a,b,GAP)) return;
-      let mover;
-      if(anchorSet.has(A) && !anchorSet.has(B)) mover=B;
-      else if(anchorSet.has(B) && !anchorSet.has(A)) mover=A;
-      else mover = vertical ? (a.y<=b.y?B:A) : (a.x<=b.x?B:A);
-      const other = (mover===A)?B:A;
-      const mb=getBox(mover), ob=getBox(other);
-      if(vertical){
-        const dir = (mb.y >= ob.y) ? 1 : -1;
-        const push = dir>0 ? (ob.y+ob.h+GAP - mb.y) : (mb.y+mb.h+GAP - ob.y);
-        if(push>0){ shiftSubtreeBy(mover, 0, dir*push); movedAny=true; boxCache.delete(mover); }
-      } else {
-        const dir = (mb.x >= ob.x) ? 1 : -1;
-        const push = dir>0 ? (ob.x+ob.w+GAP - mb.x) : (mb.x+mb.w+GAP - ob.x);
-        if(push>0){ shiftSubtreeBy(mover, dir*push, 0); movedAny=true; boxCache.delete(mover); }
-      }
-    };
-    for(const [key, cellIds] of buckets){
-      // Check within cell and 8 neighbours
-      const [cx,cy]=key.split(',').map(Number);
-      for(let dx=-1;dx<=1;dx++) for(let dy=-1;dy<=1;dy++){
-        const nkey=(cx+dx)+','+(cy+dy);
-        const nCell=buckets.get(nkey);
-        if(!nCell) continue;
-        for(const A of cellIds) for(const B of nCell){
-          if(A>=B) continue;
-          checkPair(A,B);
-          if(movedAny && checked.size>2000) break;
-        }
-      }
-    }
-    // Fallback: if no moves but buckets pruned too aggressively, do one full scan every 5 iters
-    if(!movedAny && iterations%5===0){
-      for(let i=0;i<ids.length;i++) for(let j=i+1;j<ids.length;j++){ checkPair(ids[i],ids[j]); if(movedAny) break; }
-    }
-    if(!movedAny) break;
-  }
-}
-
-// After a node has been resized, push any siblings whose subtree-bounds now
-// overlap the resized node (or each other) just enough to restore the default
-// gap. We move whole subtrees (children follow), and only nudge - we don't do
-// a full relayout, so the user's manual arrangement is preserved.
-function resolveResizeCollisions(resizedId){
-  if(!map || !map.nodes[resizedId]) return;
-  const r = map.nodes[resizedId];
-  if(!r.parent) return;                       // root: no siblings to nudge
-  const layout = map.layout || 'balanced';
-  const vertical = (layout === 'down' || layout === 'up');       // down/up stack horizontally
-  const gap = vertical ? DOWN_HGAP : VGAP;
-
-  // Helper: bounding box of a single node
-  const box = id => {
-    const n = map.nodes[id];
-    return { x: n.x, y: n.y, w: n.w||120, h: n.h||40 };
-  };
-  // Helper: bounding box of a whole subtree (for cleaner collision avoidance -
-  // a node + its descendants behave as one block).
-  const subtreeBox = id => {
-    const ids = [id]; const collect = i => { childrenOf(i).forEach(c => { ids.push(c); collect(c); }); };
-    collect(id);
-    let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
-    ids.forEach(i => {
-      const b = box(i);
-      if(b.x < minX) minX = b.x;
-      if(b.y < minY) minY = b.y;
-      if(b.x + b.w > maxX) maxX = b.x + b.w;
-      if(b.y + b.h > maxY) maxY = b.y + b.h;
-    });
-    return { x:minX, y:minY, w:maxX-minX, h:maxY-minY };
-  };
-  // Helper: shift a whole subtree
-  const shift = (id, dx, dy) => {
-    const n = map.nodes[id]; n.x += dx; n.y += dy;
-    childrenOf(id).forEach(c => shift(c, dx, dy));
-  };
-
-  // Only consider siblings on the same side of the parent - those are the
-  // ones that are stacked next to the resized node in the layout direction.
-  const siblings = childrenOf(r.parent).filter(c => c !== resizedId && map.nodes[c].side === r.side);
-  if(!siblings.length) return;
-
-  // Resized-node centre on the stacking axis (y for horizontal layouts, x for down/up)
-  const rb = box(resizedId);
-  const rCentre = vertical ? rb.x + rb.w/2 : rb.y + rb.h/2;
-  // Separate siblings into "before" (lower coord) and "after" (higher coord) on
-  // the stacking axis. Sort each so we can cascade nudges.
-  const before = [], after = [];
-  siblings.forEach(s => {
-    const sb = subtreeBox(s);
-    const sc = vertical ? sb.x + sb.w/2 : sb.y + sb.h/2;
-    (sc < rCentre ? before : after).push(s);
-  });
-  if(vertical){
-    before.sort((a,b) => subtreeBox(b).x - subtreeBox(a).x);  // closest-to-resized first
-    after.sort((a,b) => subtreeBox(a).x - subtreeBox(b).x);
-  } else {
-    before.sort((a,b) => subtreeBox(b).y - subtreeBox(a).y);
-    after.sort((a,b) => subtreeBox(a).y - subtreeBox(b).y);
-  }
-
-  // "After" pass: ensure each successive sibling sits at least `gap` past the
-  // previous block on the stacking axis. The first comparison uses the resized
-  // node's actual box; subsequent ones use the previous subtree-bounds.
-  let prevEnd = vertical ? (rb.x + rb.w) : (rb.y + rb.h);
-  after.forEach(s => {
-    const sb = subtreeBox(s);
-    const start = vertical ? sb.x : sb.y;
-    const need  = prevEnd + gap;
-    if(start < need){
-      const delta = need - start;
-      if(vertical) shift(s, delta, 0);
-      else         shift(s, 0, delta);
-    }
-    const newSB = subtreeBox(s);
-    prevEnd = vertical ? (newSB.x + newSB.w) : (newSB.y + newSB.h);
-  });
-  // "Before" pass: mirror image - push earlier siblings backwards if they
-  // would overlap with the resized node now (because it grew upward/leftward).
-  let prevStart = vertical ? rb.x : rb.y;
-  before.forEach(s => {
-    const sb = subtreeBox(s);
-    const end = vertical ? (sb.x + sb.w) : (sb.y + sb.h);
-    const need = prevStart - gap;
-    if(end > need){
-      const delta = end - need;
-      if(vertical) shift(s, -delta, 0);
-      else         shift(s, 0, -delta);
-    }
-    const newSB = subtreeBox(s);
-    prevStart = vertical ? newSB.x : newSB.y;
-  });
-
-  render();
-}
 
 // Assign root children to left/right by subtree weight for a balanced split.
 // Used when first building a map (templates) or when explicitly re-balancing;
@@ -3937,15 +4872,34 @@ function balanceRootSides(){
 // FLIP-animates nodes from their pre-layout positions (captured in `before`, {id:{x,y}})
 // to wherever autoLayout() just placed them. Used after tidy layout / collapse-expand-all
 // / any autoLayout() re-render, so the map eases into its new shape instead of jumping.
-function flipAnimateNodes(before){
-  if(!before || document.body.classList.contains('node-dragging')) return;
-  if(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const toAnimate=[];
-  document.querySelectorAll('.node[data-id]').forEach(el=>{
-    const id=el.dataset.id, b=before[id], n=map && map.nodes[id];
-    if(!b || !n) return;                     // brand-new node, or map gone: nothing to FLIP from
+// Which nodes slide, and from how far: those that moved and are in `area` (the
+// part of the map on screen) before or after. A slide nobody can see still cost a
+// style and layout pass per node. None at all when more than `max` would: then the
+// slide is what makes the edit feel slow, and half a map sliding looks broken.
+const FLIP_MAX_NODES=120;
+function flipMoves(before, nodes, area, max){
+  const inArea=(p, n)=>p.x<area.x+area.w && p.x+(n.w||120)>area.x && p.y<area.y+area.h && p.y+(n.h||40)>area.y;
+  const out=[];
+  for(const id in nodes){
+    const b=before[id], n=nodes[id];
+    if(!b) continue;                                   // brand-new node: nothing to FLIP from
     const dx=b.x-n.x, dy=b.y-n.y;
-    if(Math.abs(dx)<0.5 && Math.abs(dy)<0.5) return;   // negligible/no movement
+    if(Math.abs(dx)<0.5 && Math.abs(dy)<0.5) continue;   // negligible/no movement
+    if(!inArea(b, n) && !inArea(n, n)) continue;
+    out.push({id, dx, dy});
+    if(out.length>max) return [];
+  }
+  return out;
+}
+function flipAnimateNodes(before){
+  if(!before || !map || document.body.classList.contains('node-dragging')) return;
+  if(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const {w:SW,h:SH}=_stageSize();
+  const area={ x:-view.x/view.k, y:-view.y/view.k, w:SW/view.k, h:SH/view.k };
+  const toAnimate=[], hidden=hiddenSet(), shown={};
+  for(const id in map.nodes) if(!hidden.has(id)) shown[id]=map.nodes[id];
+  flipMoves(before, shown, area, FLIP_MAX_NODES).forEach(({id, dx, dy})=>{
+    const el=_nodeEls.get(id); if(!el) return;
     el.style.transition='none';
     // rotate(var(--tilt,0deg)) keeps a sketch card's tilt through the slide;
     // for every other style --tilt is unset and this is a no-op rotate(0).
@@ -4750,6 +5704,7 @@ function treeLayoutOpts(name, hGap, vGap){
 
 function autoLayout(noRender){
   if(!map) return;
+  if(!_branchesOpen && presentingMap()) return withBranchesOpen(()=>autoLayout(noRender));
   const _prevCI=_ci; _ci=buildChildIndex();   // O(1) childrenOf for the whole layout
   // Snapshot current positions before anything below moves them - used to FLIP-animate
   // into the new layout once it's rendered (see flipAnimateNodes), so "tidy layout" and
@@ -4804,8 +5759,8 @@ function autoLayout(noRender){
   } else {
     _treeTableCellSizes = null;
   }
-  if(!noRender){ render(); scheduleSave(); flipAnimateNodes(_beforePos); } return;
-  if(!noRender){ render(); scheduleSave(); flipAnimateNodes(_beforePos); }
+  // Laying a map out to present it is not an edit, so it is not a save either.
+  if(!noRender){ render(); if(!_branchesOpen) scheduleSave(); flipAnimateNodes(_beforePos); }
   } finally { _ci=_prevCI; }
 }
 
@@ -5861,57 +6816,9 @@ function addNode(parentId,asSibling){
   autoLayout();
   select(id,true);
 }
-// Position a freshly-added node relative to its existing siblings without
-// moving any other node. Keeps insertion order (new node goes last) and
-// preserves the user's manual arrangement of the rest of the map.
-function placeNewNodeNear(id){
-  const n=map.nodes[id]; if(!n) return;
-  const parent=map.nodes[n.parent]; if(!parent) return;
-  const layout=map.layout||'balanced';
-  // Only stack against siblings on the SAME side. Root children can be split
-  // left/right, and a left-side node must be placed on the left (so its edge
-  // leaves the root's left edge) rather than next to a right-side sibling -
-  // otherwise the connector stretches all the way across the canvas.
-  const sibs=childrenOf(n.parent).filter(c=>c!==id && map.nodes[c].side===n.side);
-  const nw=n.w||120, nh=n.h||40;
-  if(layout==='down'){
-    // Horizontal stacking: new node goes to the right of the rightmost sibling
-    const childY=parent.y+(parent.h||40)+DOWN_VGAP;
-    if(sibs.length){
-      let maxRight=-Infinity, y=childY;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; maxRight=Math.max(maxRight, sn.x+(sn.w||120)); y=sn.y; });
-      n.x=maxRight+DOWN_HGAP; n.y=y;
-    } else {
-      n.x=parent.x+((parent.w||120)-nw)/2; n.y=childY;
-    }
-  } else if(layout==='up'){
-    // Mirror of down: children grow upward, siblings stack horizontally
-    const childY=parent.y-nh-DOWN_VGAP;
-    if(sibs.length){
-      let maxRight=-Infinity, y=childY;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; maxRight=Math.max(maxRight, sn.x+(sn.w||120)); y=sn.y; });
-      n.x=maxRight+DOWN_HGAP; n.y=y;
-    } else {
-      n.x=parent.x+((parent.w||120)-nw)/2; n.y=childY;
-    }
-  } else {
-    // Vertical stacking: new node goes below the lowest SAME-SIDE sibling
-    const dir=n.side==='left'?-1:1;
-    if(sibs.length){
-      let maxBottom=-Infinity, colX=null;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; const b=sn.y+(sn.h||40); if(b>maxBottom){maxBottom=b;} colX=sn.x; });
-      n.y=maxBottom+VGAP;
-      n.x=(colX!=null)?colX:(dir>0?parent.x+(parent.w||120)+HGAP:parent.x-nw-HGAP);
-    } else {
-      // First node on this side - sit it beside the parent on the matching side
-      n.x=dir>0?parent.x+(parent.w||120)+HGAP:parent.x-nw-HGAP;
-      n.y=parent.y+((parent.h||40)-nh)/2;
-    }
-  }
-}
 function deleteNode(id){
   if(READONLY || id===map.rootId) return;
-  const rm=[id]; const walk=i=>childrenOf(i).forEach(c=>{rm.push(c);walk(c)}); walk(id);
+  const rm=[id]; const walk=i=>childrenOf(i).forEach(c=>{rm.push(c);walk(c)}); withChildIndex(()=>walk(id));
   const parent=map.nodes[id].parent;
   rm.forEach(r=>delete map.nodes[r]);
   pruneLinks(rm);
@@ -6085,20 +6992,15 @@ function showBulkColorPicker(anchorBtn, kind){
     if(!pk.contains(e.target)){ pk.remove(); document.removeEventListener('click', cl); }
   }), 0);
 }
-function bulkColor(color){
-  multiSel.forEach(id=>{ if(map.nodes[id] && id!==map.rootId) map.nodes[id].color = color; });
-  pushHistory(); render(); updateMultiSelUI();
-  toast(`Recolored ${multiSel.size} nodes`);
-}
 function bulkDelete(){
   const targets = [...multiSel].filter(id => id !== map.rootId);
   if(!targets.length){ toast('Can’t delete the root'); return; }
   const removed = new Set();
-  targets.forEach(id=>{
+  withChildIndex(()=>targets.forEach(id=>{
     if(!map.nodes[id]) return;
     const rm=[id]; const walk=i=>childrenOf(i).forEach(c=>{rm.push(c);walk(c)}); walk(id);
     rm.forEach(r=>{ delete map.nodes[r]; removed.add(r); });
-  });
+  }));
   if(sel && removed.has(sel)) sel = map.rootId;
   pruneLinks(removed);
   clearMultiSelect();
@@ -6337,6 +7239,9 @@ function showLayoutImportForm(){
         <button class="vf-go primary">Import</button>
       </div>
   `);
+  // The theme panel reopens on Import and Remove; this click reaching the document
+  // would close it again as a click outside it (the theme form does the same).
+  m.addEventListener('click',e=>e.stopPropagation());
   const ta=m.querySelector('.vf-json'), err=m.querySelector('.vf-err');
   ta.focus();
   const close=()=>m.remove();
@@ -7342,6 +8247,15 @@ function nodeBarBasePosition(n){
 // edge. Always recomputes from the canonical base position first, so
 // corrections never accumulate/drift across repeated calls (e.g. while
 // panning or zooming with a node selected).
+// The bar's on-screen box from its last real measurement. The bar is
+// counter-scaled, so its box keeps its size at every zoom and only moves with
+// its anchor (the top centre, at pos in map space): a pan or zoom shifts the
+// remembered box instead of measuring again. Reading the box forces the
+// browser to finish all pending style and layout work, which on every pan
+// step cost about 3 ms, more with the Research Scholar ruler to restyle.
+// Remeasured for a new bar (every rebuild makes one), another node, display
+// size or stage box.
+let _nodeBarBox=null;
 function positionAndClampNodeBar(bar, n){
   const pos=nodeBarBasePosition(n);
   bar.style.left=pos.left+'px';
@@ -7358,8 +8272,18 @@ function positionAndClampNodeBar(bar, n){
   // make on every single pan/zoom/drag frame.
   const bounds=(_prevStageRect && _prevStageRect.width>1) ? _prevStageRect : stage.getBoundingClientRect();
   const margin=8*z;   // keep the comparison in the same raw space as bounds/rect rather than mixing a CSS-px margin into it
-  const rect=bar.getBoundingClientRect();
   const k=view.k||1;
+  const ax=(view.x+pos.left*k)*z, ay=(view.y+pos.top*k)*z;
+  const c=_nodeBarBox;
+  let rect;
+  if(c && c.bar===bar && c.n===n && c.z===z && c.bounds===bounds){
+    const dx=ax-c.ax, dy=ay-c.ay;
+    rect={left:c.left+dx, right:c.right+dx, top:c.top+dy, bottom:c.bottom+dy};
+  }else{
+    const r=bar.getBoundingClientRect();
+    rect=r;
+    _nodeBarBox = r.width>0 ? {bar, n, z, bounds, ax, ay, left:r.left, right:r.right, top:r.top, bottom:r.bottom} : null;
+  }
   let dx=0, dy=0;
   const maxLeft=bounds.right-margin, minLeft=bounds.left+margin;
   if(rect.right>maxLeft) dx=maxLeft-rect.right;
@@ -7668,47 +8592,10 @@ function reparent(childId, newParentId){
   toast('Re-parented to "'+(map.nodes[newParentId].text||'…')+'"');
   return true;
 }
-// Reposition an existing subtree to sit cleanly as a child of `parentId`,
-// shifting the whole subtree rigidly (preserves its internal arrangement).
-function placeReparentedSubtree(childId, parentId){
-  const child=map.nodes[childId], parent=map.nodes[parentId];
-  if(!child||!parent) return;
-  const layout=map.layout||'balanced';
-  const sibs=childrenOf(parentId).filter(c=>c!==childId && map.nodes[c].side===child.side);
-  const cw=child.w||120, ch=child.h||40;
-  let tx, ty;
-  if(layout==='down'){
-    const childY=parent.y+(parent.h||40)+DOWN_VGAP;
-    if(sibs.length){
-      let maxRight=-Infinity, y=childY;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; maxRight=Math.max(maxRight,sn.x+(sn.w||120)); y=sn.y; });
-      tx=maxRight+DOWN_HGAP; ty=y;
-    } else { tx=parent.x+((parent.w||120)-cw)/2; ty=childY; }
-  } else if(layout==='up'){
-    const childY=parent.y-ch-DOWN_VGAP;
-    if(sibs.length){
-      let maxRight=-Infinity, y=childY;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; maxRight=Math.max(maxRight,sn.x+(sn.w||120)); y=sn.y; });
-      tx=maxRight+DOWN_HGAP; ty=y;
-    } else { tx=parent.x+((parent.w||120)-cw)/2; ty=childY; }
-  } else {
-    const dir=child.side==='left'?-1:1;
-    if(sibs.length){
-      let maxBottom=-Infinity, colX=null;
-      sibs.forEach(s=>{ const sn=map.nodes[s]; const b=sn.y+(sn.h||40); if(b>maxBottom)maxBottom=b; colX=sn.x; });
-      ty=maxBottom+VGAP;
-      tx=(colX!=null)?colX:(dir>0?parent.x+(parent.w||120)+HGAP:parent.x-cw-HGAP);
-    } else {
-      tx=dir>0?parent.x+(parent.w||120)+HGAP:parent.x-cw-HGAP;
-      ty=parent.y+((parent.h||40)-ch)/2;
-    }
-  }
-  shiftSubtreeBy(childId, tx-child.x, ty-child.y);
-}
 
 stage.addEventListener('mousedown',e=>{
   // Don't intercept clicks on the chrome / overlay UI.
-  if(e.target.closest('.topbar, .overview, .hint, .toast, .nodebar, .empty, .search-wrap, .save-pill, .tb-group, .side, .picker, .minimap, .breadcrumb')) return;
+  if(e.target.closest('.topbar, .overview, .hint, .toast, .nodebar, .empty, .search-wrap, .save-pill, .tb-group, .side, .picker, .minimap, .breadcrumb, .exam-margin')) return;
   const nodeEl=e.target.closest('.node');
   // If the click lands inside a node that's currently being edited, let
   // contentEditable handle it natively (text selection, cursor placement).
@@ -7745,6 +8632,7 @@ stage.addEventListener('mousedown',e=>{
   } else {
     if(reparentMode){ reparentMode=false; hideBulkBar(); updateMultiSelUI(); }
     if(linkMode) cancelLinkMode();
+    stopViewAnim();
     panning=true; panStart={x:e.clientX,y:e.clientY,vx:view.x,vy:view.y};
     if(sel){
       sel=null;
@@ -7851,7 +8739,6 @@ window.addEventListener('mouseup',()=>{
    Two fingers: pinch to zoom.
    ============================================================ */
 let pinch=null;  // {d0, k0, cx, cy} while pinch-zooming
-function tPt(t){ return {clientX:t.clientX, clientY:t.clientY}; }
 
 stage.addEventListener('touchstart', e=>{
   if(!e.touches) return;
@@ -7860,6 +8747,7 @@ stage.addEventListener('touchstart', e=>{
     const a=e.touches[0], b=e.touches[1];
     const dx=b.clientX-a.clientX, dy=b.clientY-a.clientY;
     pinch={ d0:Math.hypot(dx,dy), k0:view.k, cx:(a.clientX+b.clientX)/2, cy:(a.clientY+b.clientY)/2 };
+    stopViewAnim();
     dragNode=null; panning=false; resizing=null;
     e.preventDefault();
     return;
@@ -7867,7 +8755,7 @@ stage.addEventListener('touchstart', e=>{
   if(e.touches.length!==1) return;
   const t=e.touches[0];
   // Don't intercept taps on the chrome / overlay UI
-  if(t.target && t.target.closest && t.target.closest('.topbar, .overview, .hint, .toast, .nodebar, .empty, .search-wrap, .save-pill, .tb-group, .side, .picker, .notes-popup, .donate-modal, .theme-panel, .login-overlay, .user-pill, .minimap, .breadcrumb')) return;
+  if(t.target && t.target.closest && t.target.closest('.topbar, .overview, .hint, .toast, .nodebar, .empty, .search-wrap, .save-pill, .tb-group, .side, .picker, .notes-popup, .donate-modal, .theme-panel, .login-overlay, .user-pill, .minimap, .breadcrumb, .exam-margin')) return;
   const nodeEl=t.target.closest?.('.node');
   // Don't pan / drag when tapping inside a node that's being edited -
   // contentEditable needs to handle the touch for caret placement and selection.
@@ -7884,6 +8772,7 @@ stage.addEventListener('touchstart', e=>{
     dragStart={ mx:t.clientX, my:t.clientY, root:id, subtree:null };
   } else {
     dragNode=null;                       // drop any stale drag state from an interrupted gesture
+    stopViewAnim();
     panning=true; panStart={x:t.clientX,y:t.clientY,vx:view.x,vy:view.y};
     if(sel){ sel=null; document.querySelectorAll('.node.sel').forEach(n=>n.classList.remove('sel')); $('#nodebar')?.remove(); }
   }
@@ -7963,8 +8852,9 @@ stage.addEventListener('touchend', e=>{
   else { lastTap=now; lastTapId=id; }
 });
 
-stage.addEventListener('wheel',e=>{
+function canvasWheel(e){
   e.preventDefault();
+  stopViewAnim();
   const p=_stagePoint(e.clientX, e.clientY);
   const px=p.x, py=p.y;
   const old=view.k;
@@ -7974,7 +8864,8 @@ stage.addEventListener('wheel',e=>{
   const k=Math.min(3,Math.max(.1, view.k*Math.exp(-Math.max(-300,Math.min(300,dy))*0.00113)));
   view.x=px-(px-view.x)*(k/old); view.y=py-(py-view.y)*(k/old); view.k=k; userZoom=k;
   applyView(); saveMapView();
-},{passive:false});
+}
+stage.addEventListener('wheel',canvasWheel,{passive:false});
 
 function zoom(f){ const {w,h}=_stageSize();const px=w/2,py=h/2;const old=view.k;
   const k=Math.min(3,Math.max(.1,view.k*f));
@@ -7996,13 +8887,25 @@ function setZoom(percent, immediate){
   if(immediate){ cancelAnimationFrame(_viewAnimRAF); view.x=tx; view.y=ty; view.k=k; applyView(); saveMapView(); return; }
   animateViewTo({x:tx,y:ty,k}, 160, saveMapView);
 }
-function computeFitView(){   // pure calculation - does not touch `view` or the DOM
+// The box around every topic on show, in map px, or null for an empty map.
+function visibleBounds(){
   if(!map) return null;
-  const xs=[],ys=[],xe=[],ye=[];
   const hidden=hiddenSet();
-  for(const id in map.nodes){ if(hidden.has(id))continue; const n=map.nodes[id];xs.push(n.x);ys.push(n.y);xe.push(n.x+(n.w||120));ye.push(n.y+(n.h||40)); }
-  if(!xs.length) return null;
-  const minx=Math.min(...xs),miny=Math.min(...ys),maxx=Math.max(...xe),maxy=Math.max(...ye);
+  let minx=Infinity, miny=Infinity, maxx=-Infinity, maxy=-Infinity;
+  for(const id in map.nodes){
+    if(hidden.has(id)) continue;
+    const n=map.nodes[id];
+    minx=Math.min(minx, n.x); miny=Math.min(miny, n.y);
+    maxx=Math.max(maxx, n.x+(n.w||120)); maxy=Math.max(maxy, n.y+(n.h||40));
+  }
+  return minx<Infinity ? {minx, miny, maxx, maxy} : null;
+}
+function computeFitView(){   // pure calculation - does not touch `view` or the DOM
+  const b=visibleBounds();
+  if(!b) return null;
+  const {minx, maxx, maxy}=b;
+  // The answer sheet's header is part of the page: fit it in too.
+  const miny=examHeaderOn() ? examHeaderBox(b).top : b.miny;
   const {w:SW,h:SH}=_stageSize();
   // If the stage hasn't been laid out yet (e.g. fit() called during initial boot
   // before first paint), bail rather than computing a view that throws the map
@@ -8027,9 +8930,17 @@ function fit(){
 // instant fit()/recenter() snap would read as a jarring jump right after something else (like
 // the Markdown pane's own CSS width transition) already animated smoothly. Same easing curve
 // family as the pane's `cubic-bezier(.4,0,.2,1)` transition, so the two motions read as one
-// continuous, cohesive movement rather than "slide, then snap".
+// continuous, cohesive movement rather than "slide, then snap". The optional fourth argument
+// supplies a custom easing function (the research-scholar ruler click jump uses the website's
+// ease-out expo).
 let _viewAnimRAF=0;
-function animateViewTo(target, duration, onDone){
+// The user took hold of the canvas: whatever is still gliding (a tween, or the
+// ruler's drag catching up) must let go, or its next frame undoes their move.
+function stopViewAnim(){
+  cancelAnimationFrame(_viewAnimRAF);
+  _rulerState.scrubY=null;
+}
+function animateViewTo(target, duration, onDone, easeFn){
   if(!target) return;
   cancelAnimationFrame(_viewAnimRAF);
   if(typeof window!=='undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches){
@@ -8037,7 +8948,7 @@ function animateViewTo(target, duration, onDone){
   }
   const start={x:view.x, y:view.y, k:view.k};
   const t0=(typeof performance!=='undefined' ? performance.now() : Date.now());
-  const ease=p=>1-Math.pow(1-p,3);   // ease-out cubic
+  const ease=typeof easeFn==='function' ? easeFn : (p=>1-Math.pow(1-p,3));   // ease-out cubic by default
   const step=(now)=>{
     const p=Math.min(1, (now-t0)/duration);
     const e=ease(p);
@@ -8453,11 +9364,12 @@ function centreOn(id){
    ============================================================ */
 const MM_W=168, MM_H=120;
 function updateMinimap(){
+  _syncExamMargin();
   const mm=_mmEl; if(!mm) return;
-  if(!map){ mm.innerHTML=''; mm._t=null; mm.style.display='none'; mm._prevRects=''; return; }
+  if(!map){ mm.innerHTML=''; mm._t=null; mm.style.display='none'; mm._prevRects=''; _scholarBounds=null; _syncScholarRuler(); return; }
   const hidden=hiddenSet();
   const ids=Object.keys(map.nodes).filter(id=>!hidden.has(id));
-  if(!ids.length){ mm.innerHTML=''; mm._t=null; mm.style.display='none'; mm._prevRects=''; return; }
+  if(!ids.length){ mm.innerHTML=''; mm._t=null; mm.style.display='none'; mm._prevRects=''; _scholarBounds=null; _syncScholarRuler(); return; }
   mm.style.display='';
   const zd=withChildIndex(zebraDepth);   // zebra tint levels, mirrors the on-canvas striping
   let minx=Infinity,miny=Infinity,maxx=-Infinity,maxy=-Infinity;
@@ -8466,6 +9378,8 @@ function updateMinimap(){
     maxx=Math.max(maxx,n.x+(n.w||120)); maxy=Math.max(maxy,n.y+(n.h||40));
   });
   const pad=24; minx-=pad; miny-=pad; maxx+=pad; maxy+=pad;
+  _scholarBounds={minY:miny, maxY:maxy};
+  _syncRulerBranches();
   const cw=Math.max(1,maxx-minx), ch=Math.max(1,maxy-miny);
   const scale=Math.min(MM_W/cw, MM_H/ch);
   const ox=(MM_W-cw*scale)/2, oy=(MM_H-ch*scale)/2;
@@ -8484,10 +9398,11 @@ function updateMinimap(){
   // exact string match means the overview is already up to date. Skipping the
   // innerHTML write avoids re-parsing and re-rendering the whole SVG on renders
   // that didn't move nodes (selection changes, style tweaks, …).
-  if(rects === mm._prevRects){ updateMinimapViewport(); return; }
+  if(rects === mm._prevRects){ updateMinimapViewport(); _syncScholarRuler(); return; }
   mm._prevRects=rects;
   mm.innerHTML=`<svg viewBox="0 0 ${MM_W} ${MM_H}" width="${MM_W}" height="${MM_H}">${rects}<rect id="mmView" fill="none"/></svg>`;
   updateMinimapViewport();
+  _syncScholarRuler();
 }
 function updateMinimapViewport(){
   const mm=_mmEl; if(!mm||!mm._t) return;
@@ -8686,7 +9601,7 @@ function armRowPop(pop, trigger){
 // Shared: position a fixed .row-pop portal below its trigger button,
 // right-aligned to the owning row, flipped above when out of room, clamped
 // to the viewport with an 8px margin (all divided by UI zoom). Used by
-// openRowMenu / openSharedRowMenu / openSharedByMeRowMenu.
+// openRowMenu / openSharedRowMenu.
 function positionRowPop(pop, btn){
   const rb = btn.getBoundingClientRect();
   const pr = pop.getBoundingClientRect();
@@ -9605,7 +10520,8 @@ async function duplicateMap(id){
   copy.title = (src.title||'Untitled') + ' (copy)';
   copy.titleAuto = false;
   copy.updated = Date.now();
-  await Store.save(copy);
+  try{ await Store.save(copy); }
+  catch(e){ console.warn('could not save the duplicate:', e && e.message); toast('Could not duplicate the map: '+((e && e.message) || e)); return; }
   await loadMap(copy.id);
   refreshList();
   toast('Map duplicated');
@@ -10180,9 +11096,16 @@ function showDiffPanel(d){
   document.body.appendChild(panel);
   panel.querySelector('.diff-x').onclick=()=>panel.remove();
 }
+// The map a history panel was opened for may have been left while a version was
+// being fetched; putting that version on screen would take the new map's place.
+function historyMapIsOpen(mapId){
+  const cur=(_historyPreview && _historyPreview.original) || map;
+  return !!cur && cur.id===mapId;
+}
 async function previewVersion(mapId, ref, row){
   const data=await Store.version(mapId, ref);
   if(!data){ toast('Could not load that version'); return; }
+  if(!historyMapIsOpen(mapId)) return;
   // The banner says "read-only", and now it is: an edit on the preview (a drag, a
   // collapse) used to autosave the OLD version over the map. READONLY blocks the
   // edits, scheduleSave() refuses the preview object, and endHistoryPreview()
@@ -10212,7 +11135,8 @@ function cancelHistoryPreview(){ endHistoryPreview(true); }
 // Leave a history preview. `restore` puts back the map that was open; a switch to
 // another map passes false, since that map is already on its way in.
 function endHistoryPreview(restore){
-  document.querySelectorAll('.hist-banner').forEach(b=>b.remove());
+  // On a switch the panel goes too: its rows are versions of the map being left.
+  document.querySelectorAll(restore ? '.hist-banner' : '.hist-banner,.hist-panel').forEach(b=>b.remove());
   const hp=_historyPreview; if(!hp) return;
   _historyPreview=null;
   READONLY=hp.readonly;
@@ -10222,20 +11146,24 @@ function endHistoryPreview(restore){
 async function restoreVersion(mapId, ref){
   const data=await Store.version(mapId, ref);
   if(!data){ toast('Could not load that version'); return; }
+  if(!historyMapIsOpen(mapId)){ toast('Another map is open now - nothing was restored'); return; }
   const cur=(_historyPreview && _historyPreview.original) || map;   // the map as it is now, never the preview
   endHistoryPreview(false);          // editing (and saving) are allowed again
   const restored=normalizeLoadedMap(data);
   restored.id=mapId;                 // keep identity
   restored.updated=Date.now();
-  // A restore brings back content, not the map's place in the world: its pin and
-  // the room it is published to stay as they are now.
-  if(cur && cur.id===mapId){ for(const k of ['pinned','_shareRoom','_editToken']) if(cur[k]!=null) restored[k]=cur[k]; }
+  // A restore brings back content, not the map's place in the world: its pin, its
+  // folder and the room it is published to stay as they are now.
+  for(const k of ['pinned','folderId','_shareRoom','_editToken']) if(cur[k]!=null) restored[k]=cur[k];
   map=restored;
+  // The map's tab holds it too. Left with the old object, going to another tab and
+  // back put the content from before the restore on screen, and the next edit saved it.
+  _tabs.forEach(t=>{ if(t.key===mapId){ t.map=restored; t.title=restored.title; } });
+  renderTabs();
   $('#mapTitle').value=map.title;
   history=[]; hpos=-1; pushHistory();   // restored state becomes a fresh undo baseline
   render(); fit();
   flushPendingSave();                // write it now, through the one save runner (errors are reported there)
-  document.querySelectorAll('.hist-banner,.hist-panel').forEach(p=>p.remove());
   refreshList();
   toast('Version restored');
 }
@@ -10999,18 +11927,33 @@ function llmRefusalNote(refusal){
 /* ============================================================
    Presentation mode - step through the map one node at a time.
    ============================================================ */
-let _pres = null;   // {order, idx, collapsed} while presenting
+// Is the map on screen being presented? Opening another map ends it.
+function presentingMap(){
+  if(_pres && (!map || map.id!==_pres.mapId)) closePresentation();
+  return !!_pres;
+}
+// Lay out or draw with every branch open. A presentation walks the whole map, but
+// which branches are closed is the user's: the flags are back before this returns,
+// so nothing that reads the map later (a save, a live session, undo) sees it
+// expanded. They used to stay open until the end, and closing the tab before that
+// kept whatever autosave had written: a map with every branch open.
+function withBranchesOpen(fn){
+  if(_branchesOpen) return fn();
+  const shut=Object.values(map.nodes).filter(n=>n.collapsed);
+  _branchesOpen=true;
+  shut.forEach(n=>{ n.collapsed=false; });
+  try{ return fn(); }
+  finally{ shut.forEach(n=>{ n.collapsed=true; }); _branchesOpen=false; }
+}
 function startPresentation(){
   if(!map || !map.nodes[map.rootId]){ toast('Open a map first'); return; }
+  if(presentingMap()) return;
   document.querySelectorAll('.export-pop').forEach(p=>p.remove());
-  // Expand everything so the whole map is walkable; remember what to restore.
-  const wasCollapsed = Object.keys(map.nodes).filter(id=>map.nodes[id].collapsed);
-  wasCollapsed.forEach(id=>map.nodes[id].collapsed=false);
   // Depth-first order from the root → walks branch by branch.
   const order=[];
   const walk=id=>{ order.push(id); childrenOf(id).forEach(walk); };
-  walk(map.rootId);
-  _pres={ order, idx:0, collapsed:wasCollapsed };
+  withChildIndex(()=>walk(map.rootId));
+  _pres={ order, idx:0, mapId:map.id };
   document.body.classList.add('presenting');
   autoLayout();
   const bar=document.createElement('div');
@@ -11054,15 +11997,17 @@ function presGo(i){
     bar.querySelector('.pres-next').disabled = i===_pres.order.length-1;
   }
 }
-function endPresentation(){
-  if(!_pres) return;
+// Take the presentation down without drawing: render() calls this too.
+function closePresentation(){
+  _pres=null;
   document.removeEventListener('keydown', presKey, true);
   document.querySelectorAll('.pres-bar').forEach(b=>b.remove());
   document.querySelectorAll('.node.pres-current').forEach(el=>el.classList.remove('pres-current'));
   document.body.classList.remove('presenting');
-  // Restore collapse state (presentation never persists changes).
-  (_pres.collapsed||[]).forEach(id=>{ if(map.nodes[id]) map.nodes[id].collapsed=true; });
-  _pres=null;
+}
+function endPresentation(){
+  if(!_pres) return;
+  closePresentation();
   autoLayout(); fit();
 }
 
@@ -11742,7 +12687,6 @@ function parseMarkdownOutline(text, filename){
   };
   const IMG_LINE = /^!\[([^\]]*)\]\(([^)]+)\)$/;   // [1]=alt [2]=src
   const attachCur = fn => { const c=stack[stack.length-1]; if(c && nodes[c.id]) fn(nodes[c.id]); };
-  const attachNotes = html => attachCur(n=>{ n.notes = (n.notes ? n.notes + '\n' : '') + html; });
   const escHtml = t => t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
   const splitRow = r => { let x=r.trim(); if(x[0]==='|') x=x.slice(1); if(x[x.length-1]==='|') x=x.slice(0,-1); return x.split('|').map(c=>c.trim()); };
   const isTableSep = x => /-/.test(x) && /^[\s|:-]+$/.test(x) && x.includes('|');
@@ -11880,13 +12824,18 @@ function parseMarkdownOutline(text, filename){
   }
   // Balanced left/right split (each branch kept consistent) so the imported map isn't
   // lopsided - the parser can't call the DOM-bound balanceRootSides().
-  const kids = Object.values(nodes).filter(n => n.parent === finalRoot);
+  // The tree is final from here on, so its children are indexed once, in document
+  // order. A scan per node was O(n²), and the split editor parses as you type: a
+  // 3,000-line outline took seconds.
+  const kidsBy = Object.create(null);
+  for(const n of Object.values(nodes)) if(n.parent != null) (kidsBy[n.parent] || (kidsBy[n.parent] = [])).push(n);
+  const kidsOrd = pid => kidsBy[pid] || [];
+  const kids = kidsOrd(finalRoot);
   const half = Math.ceil(kids.length / 2);
-  const setBranch = (id, side) => { nodes[id].side = side; Object.values(nodes).filter(c => c.parent === id).forEach(c => setBranch(c.id, side)); };
+  const setBranch = (id, side) => { nodes[id].side = side; kidsOrd(id).forEach(c => setBranch(c.id, side)); };
   kids.forEach((k, i) => setBranch(k.id, i < half ? 'right' : 'left'));
   nodes[finalRoot].side = 'root';
   if(_meta && _meta.nodes){
-    const kidsOrd = pid => Object.values(nodes).filter(n=>n.parent===pid);   // document order (matches export)
     // Meta is written by position ('0.7' = the root's eighth child) because the
     // parser hands out fresh ids. Positions drift the moment a line is added or
     // removed above: one sibling inserted over a citation moved its ref and DOI
@@ -12426,7 +13375,6 @@ function buildMarkdown(startId, opts){
   const root = startId || map.rootId;
   const lines=[];
   const nmeta={}, lm={};
-  const baseDepth = 0;
   const notesText = n => (n.notes||'').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').trim();
   // rich: code fences / tables round-trip; other notes -> blockquotes. All of them
   // take the note's indent. Code and tables used to be written flush left, which
@@ -13305,6 +14253,11 @@ function exportCssReader(print){
 // opts.print: use light-theme colours (exportCssReader), skip the paper colour
 // and the look's texture/scenery (cards, edges and badges are kept) and hand
 // the image to the browser's print dialog instead of downloading it.
+// rgba(255,250,240,.7) -> rgba(255,250,240,0)
+function glowFadeStop(rgb){
+  const [r,g,b]=rgb.match(/[\d.]+/g);
+  return `rgba(${r},${g},${b},0)`;
+}
 async function exportPNG(opts){
   opts=opts||{};
   const noBg=!!opts.print;
@@ -13464,6 +14417,10 @@ async function exportPNG(opts){
   let minx=1e9,miny=1e9,maxx=-1e9,maxy=-1e9;
   ids.forEach(i=>{const n=map.nodes[i];minx=Math.min(minx,n.x);miny=Math.min(miny,n.y);maxx=Math.max(maxx,n.x+(n.w||120));maxy=Math.max(maxy,n.y+(n.h||40));});
   const pad=50;
+  // The answer booklet writes in its left margin; start the map to the right of it.
+  // and above the first question, its header.
+  const examHead = !noBg && examHeaderOn() ? examHeaderBox({minx,miny,maxx,maxy}) : null;
+  if(examHead){ minx-=110; miny=examHead.top; maxx=Math.max(maxx, examHead.left+examHead.width); }
   const W=(maxx-minx+pad*2),H=(maxy-miny+pad*2);
   const scale=pngExportScale(W, H, _isIOSLike());
   const cv=document.createElement('canvas');cv.width=W*scale;cv.height=H*scale;
@@ -13475,7 +14432,6 @@ async function exportPNG(opts){
   if(!noBg){ ctx.fillStyle=stageBg; ctx.fillRect(0,0,W,H); }
   // stage background-image per look - replicate CSS gradients/patterns
   const lineColor = css('--line') || themeLine;
-  const paperColor = stageBg;
   const canvasDot = css('--canvas-dot');
   const tealColor = css('--teal') || '#2f6f6a';
   const accentColor = accent;
@@ -13680,21 +14636,61 @@ async function exportPNG(opts){
       }
       ctx.globalAlpha=1; ctx.textAlign='start'; ctx.textBaseline='alphabetic'; ctx.shadowBlur=0;
     } else if(look==='iitian'){
-      // Answer booklet, the same three layers .stage paints: rules every 26px
+      // Answer booklet, the same three layers .booklet-layer paints: rules every 26px
       // at 38% line, an accent rule over every fifth one, and the double
       // margin down the left. Line positions match the CSS stops exactly (25,
       // 129, 64/68) or the PNG export drifts a pixel off the screen per tile.
       // The alphas are kept in lockstep with the CSS mix percentages so the
       // PNG does not come out with heavier rules than the screen shows.
+      // The rules follow the map on screen, so they are anchored to map y=0
+      // here too, as in the research-scholar branch below.
+      const y0 = panLayerOffset(pad - miny, PAN_LAYERS['booklet-layer'], 1);
       ctx.strokeStyle=lineColor; ctx.lineWidth=1; ctx.globalAlpha=0.38;
-      for(let y=25; y<H; y+=26){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(W,y+0.5); ctx.stroke(); }
+      for(let y=panLayerOffset(y0+25,26); y<H; y+=26){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(W,y+0.5); ctx.stroke(); }
       ctx.strokeStyle=accentColor; ctx.globalAlpha=0.08;
-      for(let y=129; y<H; y+=130){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(W,y+0.5); ctx.stroke(); }
+      for(let y=panLayerOffset(y0+129,130); y<H; y+=130){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(W,y+0.5); ctx.stroke(); }
       ctx.globalAlpha=0.35;
       ctx.beginPath(); ctx.moveTo(64.5,0); ctx.lineTo(64.5,H); ctx.stroke();
       ctx.globalAlpha=0.18;
       ctx.beginPath(); ctx.moveTo(68.5,0); ctx.lineTo(68.5,H); ctx.stroke();
       ctx.globalAlpha=1;
+      // The question numbers, placed by the same function as on screen.
+      const qs = examFromMap(), at = examPlace(qs, 1, EXAM_MARGIN.gap, EXAM_MARGIN.partsFrom);
+      const write = (id, text, x, font, color, align) => {
+        if(!at.has(id)) return;
+        ctx.font = font; ctx.fillStyle = color; ctx.textAlign = align;
+        ctx.fillText(text, x, at.get(id) + pad - miny);
+      };
+      ctx.save(); ctx.textBaseline='middle';
+      for(const q of qs){
+        const x = q.col ? 60 : 30;
+        write(q.id, 'Q'+q.no, x, '700 19px Caveat, cursive', css('--ink') || themeInk, 'right');
+        if(q.marks) write(q.id, examMarks(q), q.col ? 74 : 108, '700 17px Caveat, cursive', css('--accent-text') || accentColor, 'left');
+        for(const p of q.parts) write(p.id, '('+p.letter+')', x, '500 16px Caveat, cursive', css('--ink-soft') || themeInk, 'right');
+      }
+      // The header, the same box and fields as .exam-head on screen.
+      if(examHead){
+        const X=examHead.left-minx+pad, Y=examHead.top-miny+pad, W=examHead.width, Hh=examHead.height;
+        ctx.globalAlpha=0.55; ctx.strokeStyle=accentColor; ctx.lineWidth=1.5;
+        ctx.strokeRect(X+0.5, Y+0.5, W, Hh);
+        const fields=examHeaderFields();
+        const flex=W-fields.reduce((a, f)=>a+f.width, 0);
+        let fx=X;
+        fields.forEach((f, i)=>{
+          const fw=f.width || flex;
+          if(i){ ctx.globalAlpha=0.35; ctx.beginPath(); ctx.moveTo(fx+0.5, Y); ctx.lineTo(fx+0.5, Y+Hh); ctx.stroke(); }
+          ctx.globalAlpha=1; ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+          ctx.font='600 10px '+(css('--sans') || 'sans-serif'); ctx.fillStyle=css('--ink-soft') || themeInk;
+          ctx.fillText(f.label.toUpperCase(), fx+10, Y+17);
+          ctx.font='600 21px Caveat, cursive'; ctx.fillStyle=css('--ink') || themeInk;
+          let t=f.value;
+          while(t && ctx.measureText(t).width>fw-20) t=t.slice(0, -2)+'\u2026';
+          if(t) ctx.fillText(t, fx+10, Y+Hh-12);
+          fx+=fw;
+        });
+        ctx.globalAlpha=1;
+      }
+      ctx.restore();
     } else if(look==='research-scholar'){
       // Thesis draft, the five layers .page-layer paints, at the same stops:
       // line ticks every 26px (x 62-68) and a longer one every 130px (x 56-68),
@@ -13744,8 +14740,10 @@ async function exportPNG(opts){
         const r = Math.max(W, H/0.6) * 0.85;
         const g = ctx.createRadialGradient(W/2, 0, 0, W/2, 0, r);
         g.addColorStop(0, m[0]);
-        g.addColorStop(0.6, 'transparent');
-        g.addColorStop(1, 'transparent');
+        // Fade to the glow's own colour at zero alpha. Canvas, unlike CSS, mixes
+        // towards `transparent` as transparent BLACK, which greyed the paper.
+        g.addColorStop(0.6, glowFadeStop(m[0]));
+        g.addColorStop(1, glowFadeStop(m[0]));
         ctx.fillStyle=g;
         ctx.fillRect(0, 0, W, H/0.6);
         ctx.restore();
@@ -14245,7 +15243,6 @@ async function exportPNG(opts){
       }
       ctx.fillStyle=_col;
       // Use same font handling as live formula (tabular nums, but canvas can't easily set that)
-      const _f = (_isTaskDone||!!n.strike ? 'line-through ' : '') + (n.underline?'underline ':'') + ((!!n.bold||isRoot||_orgMain)?'bold ':'500 ') + (n.italic||!!n.ref?'italic ':'') + fontPx+'px '+fontFamily;
       // Simple center/align draw for formula result (single line)
       ctx.font=((!!n.bold||isRoot||_orgMain)?'bold ':'500 ') + (n.italic||!!n.ref?'italic ':'') + fontPx+'px '+fontFamily;
       ctx.textAlign = mapStyle==='terminal' ? 'left' : (n.align==='left' ? 'left' : n.align==='right' ? 'right' : 'center');
@@ -14616,7 +15613,6 @@ function inkOn(hex){
   return (1.05/(L+0.05)) >= ((L+0.05)/0.05) ? '#ffffff' : '#000000';
 }
 function roundRect(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();}
-function wrapText(ctx,text,x,y,maxW,lh){const words=text.split(/\s+/);let line='',lines=[];words.forEach(w=>{const t=line?line+' '+w:w;if(ctx.measureText(t).width>maxW&&line){lines.push(line);line=w;}else line=t;});if(line)lines.push(line);const startY=y-(lines.length-1)*lh/2;lines.forEach((l,i)=>ctx.fillText(l,x,startY+i*lh));}
 function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
 
 /* ---------- toast ---------- */
@@ -14774,8 +15770,8 @@ let _sideExpandedW = 268;   // cached logical width of the expanded sidebar
 // the reframe delta is (expanded width - rail width), not the whole width.
 const SIDE_RAIL_W = 36;
 function toggleSidePanel(){
-  // Zen write has no grid sidebar - it is a slide-over overlay toggled via side-open
-  if(document.body.classList.contains('ui-zen')){
+  // Zen write and Studio have no grid sidebar - it is a slide-over overlay toggled via side-open
+  if(document.body.classList.contains('ui-zen') || document.body.classList.contains('ui-studio')){
     document.body.classList.toggle('side-open');
     return;
   }
@@ -14922,6 +15918,10 @@ function autoScaleForViewport(w,h){
   const t=Math.min(tw,th);   // the more cramped dimension decides
   return minS + t*(maxS-minS);
 }
+// The Auto button says what Auto comes to in this window.
+function autoScaleLabel(){
+  return 'Auto ('+Math.round(autoScaleForViewport(window.innerWidth, window.innerHeight)*100)+'%)';
+}
 function isUiScaleAuto(){
   const v=parseFloat(localStorage.getItem('mindspark:uiScale'));
   return !(v && v>=0.5 && v<=2);
@@ -14956,7 +15956,7 @@ function setUiScale(v){
 function setUiScaleAuto(){
   try{ localStorage.removeItem('mindspark:uiScale'); }catch(e){}
   applyUiScale(getUiScale());
-  toast('Interface scale: Auto ('+Math.round(getUiScale()*100)+'%)');
+  toast('Interface scale: '+autoScaleLabel());
 }
 // Keeps auto-scale genuinely responsive to the browser window instead of a
 // snapshot frozen at whichever size the page happened to load at. Only acts
@@ -16345,6 +17345,55 @@ async function applyGrootFace(){
   if(u && (root.getAttribute('data-look')||'') === 'groot') root.style.setProperty('--groot-face', 'url("' + u + '")');
 }
 
+// ---- Look animations: on, or still ----
+// The scenery some looks move (the boats, the rain, the gondolas, the hatch,
+// the Research Scholar ruler's flourishes) stays still when the device asks
+// for less motion or when the person turns look animations off in the theme
+// panel. Either way it is the same: <html data-still> hides or pauses the
+// layers in CSS, and the canvas loop and the ruler ask lookStill().
+const LOOK_MOTION_KEY='mindspark:lookMotion';
+const _reducedMotionQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+function lookMotionOn(){
+  try{ return localStorage.getItem(LOOK_MOTION_KEY)!=='off'; }catch(e){ return true; }
+}
+function lookStill(){
+  return !lookMotionOn() || !!(_reducedMotionQ && _reducedMotionQ.matches);
+}
+function applyLookMotion(){
+  document.documentElement.toggleAttribute('data-still', lookStill());
+  if(typeof _fxReducedChanged==='function') _fxReducedChanged();
+  if(typeof _scholarRuler!=='undefined' && _scholarRuler) _syncScholarRuler();
+}
+function setLookMotion(on){
+  try{ if(on) localStorage.removeItem(LOOK_MOTION_KEY); else localStorage.setItem(LOOK_MOTION_KEY, 'off'); }
+  catch(e){ console.warn('Could not save the look animation choice:', e.message); }
+  applyLookMotion();
+  toast(on && lookStill() ? 'Look animations on, but your device asks for less motion'
+                          : 'Look animations '+(on ? 'on' : 'off'));
+}
+if(_reducedMotionQ && _reducedMotionQ.addEventListener) _reducedMotionQ.addEventListener('change', applyLookMotion);
+// The \u224B button beside the Look settings cog. Pressed means your choice is
+// on; it shows paused whenever the looks are still, and says why when the
+// device setting is what holds them.
+function lookMotionButtonState(on, reduced){
+  const label = on && !reduced ? 'Look animations: on'
+    : !on ? 'Look animations: off'
+    : 'Look animations: off, because your device asks for less motion';
+  return { pressed:on, paused:!on || reduced, label };
+}
+function paintLookMotionButton(btn){
+  const s=lookMotionButtonState(lookMotionOn(), !!(_reducedMotionQ && _reducedMotionQ.matches));
+  btn.setAttribute('aria-pressed', String(s.pressed));
+  btn.setAttribute('aria-label', s.label);
+  btn.title=s.label;
+  btn.classList.toggle('paused', s.paused);
+}
+// A look moves if it mounts a layer that is not just paper following the pan.
+function lookAnimates(id){
+  const layers=LOOK_FX[id];
+  return !!layers && layers.some(c=>!PAN_LAYERS[c]);
+}
+
 // ---- Per-look effect layer ----
 // Declared ahead of applyLook() and the boot call that runs it (further down,
 // at script evaluation time): LOOK_FX and _fxEl are const/let, and this block
@@ -16363,12 +17412,12 @@ async function applyGrootFace(){
 // prefers-reduced-motion hides the layers in CSS, and the canvas loop stops to
 // match.
 // LOOK_FX maps a look to the layer classes it mounts, top-most first.
-const LOOK_FX = { sailboat:['wave-layer','wave-layer-mid','wave-layer-far','swell-layer'], matrix:['matrix-rain'], mountain:['mountain-layer'], studio:['studio-layer'], 'research-scholar':['page-layer'] };
+const LOOK_FX = { sailboat:['wave-layer','wave-layer-mid','wave-layer-far','swell-layer'], matrix:['matrix-rain'], mountain:['mountain-layer'], studio:['studio-layer'], 'research-scholar':['page-layer'], iitian:['booklet-layer'] };
 // Layers that follow the map vertically instead of animating, and the period
 // their pattern repeats at: one thesis "page" for the Research Scholar gutter.
 // The CSS layer is this much taller than the stage, and the PNG painter anchors
 // its pattern with the same number, so the three cannot disagree.
-const PAN_LAYERS = { 'page-layer':520 };
+const PAN_LAYERS = { 'page-layer':520, 'booklet-layer':130 };
 let _fxEl=null, _fxEls=[], _fxLayers=null;
 // ---- Shared canvas plumbing (every animated look) ----
 // DPR sizing, the pause window that absorbs the 220ms side transition,
@@ -16382,13 +17431,22 @@ let _fxEl=null, _fxEls=[], _fxLayers=null;
 let _fxCanvas=null, _fxCtx=null, _fxRaf=null, _fxW=0, _fxH=0;
 let _fxPausedUntil=0, _fxResizeTimer=null, _fxResizeObs=null;
 let _fxDraw=null, _fxOnAlloc=null, _fxOnStop=null, _fxColorVar='', _fxColor='';
-let _fxReducedQ=null, _fxLast=0, _fxMinGap=0;
+let _fxLast=0, _fxMinGap=0, _fxVisible=true, _fxSeen=null;
+// A capped look's frames arrive a display frame apart, give or take a
+// millisecond or two. Without some slack, one that comes a hair early waits a
+// whole extra frame: a 15 fps cap ran at 13.
+const FX_CAP_SLACK_MS=4;
 const _MATRIX_CHARS='ﾊﾐﾋｰｳｼﾅﾓﾆｻﾜﾂｵﾘｱﾎﾃﾏﾐｶｷﾑﾕﾗｾﾈｽﾀﾇﾍｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻ0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 let _matrixCols=null;
+const _matrixShine=[];   // reused every frame: column, row, column, row...
 const CANVAS_FX = {
-  'matrix-rain': { canvasClass:'matrix-rain-canvas', colorVar:'--accent', draw:_drawMatrixRain,
+  // 30: a column falls 1 to 4 px per frame at that rate, so it still flows, for
+  // about two thirds of the work at 60 Hz and far less on a 120 or 144 Hz display.
+  'matrix-rain': { canvasClass:'matrix-rain-canvas', colorVar:'--accent', draw:_drawMatrixRain, fps:30,
                    onAlloc:_allocMatrixCols, onStop:function(){ _matrixCols=null; } },
-  'mountain-layer': { canvasClass:'mountain-layer-canvas', colorVar:'--line', draw:_drawGondolas },
+  // 60, not lower: a cabin crosses the stage in 22 s, and at 30 it would
+  // visibly step. The cap only stops a 120 or 144 Hz display drawing it twice as often.
+  'mountain-layer': { canvasClass:'mountain-layer-canvas', colorVar:'--line', draw:_drawGondolas, fps:60 },
   // fps: an optional frame cap. The hatch moves under 0.2 px per frame even at
   // 15 fps, so drawing its ~270 full-height lines at 60-120 Hz painted the same
   // picture several times over.
@@ -16419,6 +17477,13 @@ function _fxApplySize(){
   _fxCanvas.style.width=sw+'px'; _fxCanvas.style.height=sh+'px';
   _fxCtx.setTransform(dpr,0,0,dpr,0,0);
   if(_fxOnAlloc) _fxOnAlloc(sw,sh);
+  // A new size clears the bitmap. A still look has no loop to paint it again,
+  // and would lose its scenery.
+  if(!_fxShouldRun()) _fxDrawStill();
+}
+// One frame, for a look that is still: the scenery stays, stopped.
+function _fxDrawStill(){
+  if(_fxDraw && _fxCtx && _fxW && _fxH) _fxDraw(_fxCtx, _fxW, _fxH, 0);
 }
 function _fxResize(){
   if(!_fxCanvas || !stage) return;
@@ -16445,9 +17510,11 @@ function _fxFrame(now){
   if(!_fxDraw || !_fxCtx){ _fxRaf=null; return; }
   // Reduced motion: the layer is hidden in CSS, so the loop stops rather than
   // waking every frame to do nothing; _fxReducedChanged restarts it.
-  if(_fxReducedQ && _fxReducedQ.matches){ _fxRaf=null; return; }
+  // Same when the layer is not on screen at all (hidden with the stage, or
+  // scrolled away): _fxIntersect restarts it.
+  if(!_fxShouldRun()){ _fxRaf=null; return; }
   if(now < _fxPausedUntil){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
-  if(_fxMinGap && _fxLast && now - _fxLast < _fxMinGap){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
+  if(_fxMinGap && _fxLast && now - _fxLast < _fxMinGap - FX_CAP_SLACK_MS){ _fxRaf=requestAnimationFrame(_fxFrame); return; }
   // A long gap (a hidden tab) is clamped so nothing jumps; a capped look's
   // ordinary gap is longer than an uncapped frame, so its clamp is too.
   const dt=Math.min(_fxMinGap ? 2*_fxMinGap : 33, now - (_fxLast||now));
@@ -16470,35 +17537,49 @@ function _startFxCanvas(spec){
   _fxMinGap=spec.fps ? 1000/spec.fps : 0;
   _fxUpdateColor();
   _fxApplySize();
-  if(_fxReducedQ) _fxReducedQ.removeEventListener('change', _fxReducedChanged);
-  _fxReducedQ=window.matchMedia('(prefers-reduced-motion: reduce)');
-  _fxReducedQ.addEventListener('change', _fxReducedChanged);
   if(_fxResizeObs) _fxResizeObs.disconnect();
   if(window.ResizeObserver){
     _fxResizeObs=new ResizeObserver(_fxResize);
     _fxResizeObs.observe(stage);
   }
   window.addEventListener('resize', _fxResize);
+  if(_fxSeen) _fxSeen.disconnect();
+  _fxVisible=true;
+  if(window.IntersectionObserver){
+    _fxSeen=new IntersectionObserver(_fxIntersect);
+    _fxSeen.observe(_fxEl);
+  }
   if(!_startFxCanvas._colorObs){
     _startFxCanvas._colorObs=new MutationObserver(()=>_fxUpdateColor());
     _startFxCanvas._colorObs.observe(document.documentElement, {attributes:true, attributeFilter:['data-theme','style']});
   }
   if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; }
   _fxLast=0; _fxPausedUntil=0;
-  if(!_fxReducedQ.matches) _fxRaf=requestAnimationFrame(_fxFrame);
+  if(_fxShouldRun()) _fxRaf=requestAnimationFrame(_fxFrame);
 }
-// The OS setting flipped while a look runs: stop, or pick the loop back up.
+function _fxShouldRun(){
+  return _fxVisible && !lookStill();
+}
+// The OS setting flipped, or the layer came into or out of view: stop, or
+// pick the loop back up.
 function _fxReducedChanged(){
   if(!_fxDraw) return;
-  if(_fxReducedQ && _fxReducedQ.matches){ if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; } return; }
+  if(!_fxShouldRun()){ if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; } return; }
   if(!_fxRaf){ _fxLast=0; _fxRaf=requestAnimationFrame(_fxFrame); }
+}
+function _fxIntersect(entries){
+  const e=entries[entries.length-1];
+  if(!e) return;
+  _fxVisible=e.isIntersecting;
+  _fxReducedChanged();
 }
 function _stopFxCanvas(){
   if(_fxRaf){ cancelAnimationFrame(_fxRaf); _fxRaf=null; }
-  if(_fxReducedQ){ _fxReducedQ.removeEventListener('change', _fxReducedChanged); _fxReducedQ=null; }
   if(_fxOnStop) _fxOnStop();
   if(_fxResizeTimer){ clearTimeout(_fxResizeTimer); _fxResizeTimer=null; }
   if(_fxResizeObs){ _fxResizeObs.disconnect(); _fxResizeObs=null; }
+  if(_fxSeen){ _fxSeen.disconnect(); _fxSeen=null; }
+  _fxVisible=true;
   window.removeEventListener('resize', _fxResize);
   _fxDraw=null; _fxOnAlloc=null; _fxOnStop=null;
   _fxColorVar=''; _fxColor=''; _fxMinGap=0;
@@ -16582,7 +17663,9 @@ function _drawGondolas(ctx, w, h, dt){
   cabin(1.5 - t/22000);                        // right to left, half a loop apart
   ctx.globalAlpha=1;
 }
-_drawGondolas.t=0;
+// Starts with both cabins in view (a tenth and four tenths along the cable),
+// so a look that starts still shows them, not one parked off the edge.
+_drawGondolas.t=2200;
 // ---- Studio drafting cross-hatch (canvas) ----
 // The "in the Studio" look paints a 45/-45 cross-hatch on the stage (CSS at
 // `:root[data-look="studio"] .stage`), but it was static. The same shared
@@ -16619,7 +17702,8 @@ function _drawStudio(ctx, w, h, dt){
   ctx.clearRect(0,0,w,h);
   _drawStudio.t += dt;
   const t=_drawStudio.t;
-  const ink=_fxColor||getComputedStyle(document.documentElement).getPropertyValue('--ink').trim()||'#6b6660';
+  // _fxColor is read on start and on theme changes; never style per frame.
+  const ink=_fxColor||'#6b6660';
   ctx.strokeStyle=ink; ctx.lineWidth=1;
   // Ink pulse: a faint breath every ~40s, peaking below the static 12%.
   ctx.globalAlpha=0.08 + 0.02*Math.sin(t*0.00016);
@@ -16655,6 +17739,7 @@ function _drawMatrixRain(ctx, w, h, dt){
   ctx.textAlign='center';
   ctx.textBaseline='top';
   const accent=_fxColor||'#39ff88';
+  let longest=0;
   for(const col of _matrixCols){
     col.y+=col.speed*dt*0.065;
     if(col.y - col.len*14 > h+24){
@@ -16664,30 +17749,51 @@ function _drawMatrixRain(ctx, w, h, dt){
       col.chars=Array.from({length:col.len},()=>_MATRIX_CHARS[Math.floor(Math.random()*_MATRIX_CHARS.length)]);
       col.x=(Math.floor(col.x/16)+0.5)*16 + (Math.random()*4-2);
     }
-    for(let i=0;i<col.len;i++){
+    if(col.len>longest) longest=col.len;
+  }
+  // Drawn a row of the trail at a time: a glyph's fade depends only on how far
+  // down its trail it is, so each row needs one alpha, fill and shadow change
+  // instead of one per glyph. The few bright glyphs and the heads come after,
+  // glowing; the trail never needs a shadow. Rows fade out by the 14th, and
+  // the ones past that are not drawn at all.
+  const shine=_matrixShine; shine.length=0;
+  ctx.shadowBlur=0;
+  ctx.fillStyle=accent;
+  for(let i=1;i<longest;i++){
+    const alpha=0.58 - i*0.042;
+    if(alpha<=0) break;
+    ctx.globalAlpha=alpha;
+    for(const col of _matrixCols){
+      if(i>=col.len) continue;
       const y=col.y - i*14;
       if(y< -14 || y> h) continue;
-      const isHead=i===0;
-      let ch=col.chars[i];
-      if(!isHead && Math.random()<0.012) ch=col.chars[i]=_MATRIX_CHARS[Math.floor(Math.random()*_MATRIX_CHARS.length)];
-      const alpha=isHead?0.96: Math.max(0, 0.58 - i*0.042);
-      ctx.globalAlpha=alpha;
-      if(isHead){
-        ctx.fillStyle='#ffffff';
-        ctx.shadowColor=accent;
-        ctx.shadowBlur=12;
-      } else {
-        const shine=i>1 && i<4 && Math.random()<0.06;
-        ctx.fillStyle=shine?'#c8ffce':accent;
-        ctx.shadowColor=shine?accent:'transparent';
-        ctx.shadowBlur=shine?7:0;
-      }
-      ctx.fillText(ch, col.x, y);
-      ctx.shadowBlur=0;
+      if(Math.random()<0.012) col.chars[i]=_MATRIX_CHARS[Math.floor(Math.random()*_MATRIX_CHARS.length)];
+      if(i>1 && i<4 && Math.random()<0.06){ shine.push(col, i); continue; }
+      ctx.fillText(col.chars[i], col.x, y);
     }
   }
+  ctx.shadowColor=accent;
+  if(shine.length){
+    ctx.fillStyle='#c8ffce';
+    ctx.shadowBlur=7;
+    for(let k=0;k<shine.length;k+=2){
+      const col=shine[k], i=shine[k+1];
+      ctx.globalAlpha=0.58 - i*0.042;
+      ctx.fillText(col.chars[i], col.x, col.y - i*14);
+    }
+    shine.length=0;
+  }
+  ctx.fillStyle='#ffffff';
+  ctx.shadowBlur=12;
+  ctx.globalAlpha=0.96;
+  for(const col of _matrixCols){
+    if(col.y< -14 || col.y> h) continue;
+    ctx.fillText(col.chars[0], col.x, col.y);
+  }
+  ctx.shadowBlur=0;
   ctx.globalAlpha=1;
 }
+
 function _syncLookFx(){
   const layers = LOOK_FX[document.documentElement.getAttribute('data-look')||'office'] || null;
   if(layers === _fxLayers) return;               // nothing to do on most look changes
@@ -16761,7 +17867,10 @@ function applyLook(id){
   //    outdated sizes.
   if(map){ render(); autoLayout(); }
   remeasureForLookFont(LOOKS.find(l=>l.id===id));
+  applyLookMotion();   // before the layers mount, so a still look never shows a frame of motion
   _syncLookFx();
+  _syncScholarRulerLook();
+  _syncExamMarginLook();
 }
 function remeasureForLookFont(look){
   if(look && look.font && look.font!=='inherit' && document.fonts && document.fonts.load){
@@ -16799,10 +17908,12 @@ const UI_LAYOUTS = [
   {id:'split',   name:'Split<br>editor'},
   {id:'minimal', name:'Minimal<br>clean'},
   {id:'mirror',  name:'Mirror<br>floating'},
-  {id:'outline', name:'Outline<br>dock'}
+  {id:'outline', name:'Outline<br>dock'},
+  {id:'studio',  name:'Studio<br>pills'}
 ];
 // ===== Outline dock - a live tree panel mirroring the map hierarchy =====
-// Only exists in the ui-outline layout; the ▤ button toggles it (body class
+// Exists in the ui-outline layout (a docked column) and in ui-studio (a drawer
+// floating over the canvas, closed until asked for); the ▤ button toggles it (body class
 // outline-open). Rows select + centre the node; the twist folds a branch in
 // the outline only - the map itself is never touched. Rebuilt by render()
 // alongside the breadcrumb, with a html-compare so steady state costs nothing.
@@ -16933,7 +18044,7 @@ function olKeydown(e){
 }
 function renderOutline(){
   const pane=document.getElementById('outlinePane');
-  if(!pane || !document.body.classList.contains('ui-outline')) return;
+  if(!pane || !(document.body.classList.contains('ui-outline') || document.body.classList.contains('ui-studio'))) return;
   // A folded dock is invisible. Rebuilding 1500 rows for it on every edit is
   // wasted work; the toggle below renders it when it opens.
   if(!document.body.classList.contains('outline-open')) return;
@@ -17009,12 +18120,14 @@ function renderOutline(){
   _olPrev=html; _olLabels=labels; _olSel=sel;
 }
 $('#outlineBtn')?.addEventListener('click',()=>{
-  if(!document.body.classList.contains('ui-outline')) return;
+  if(!(document.body.classList.contains('ui-outline') || document.body.classList.contains('ui-studio'))) return;
   document.body.classList.toggle('outline-open');
   // It was skipped while folded, so render it now - inside a child index, or
   // childrenOf() degrades to a full scan per node on a big map.
   if(document.body.classList.contains('outline-open')) withChildIndex(renderOutline);
-  refitStageAfterChrome();   // the dock takes 280px off the canvas - re-fit once it has slid
+  // The dock takes 280px off the canvas - re-fit once it has slid. Studio's
+  // drawer floats over it, so there the user's pan and zoom stay put.
+  if(document.body.classList.contains('ui-outline')) refitStageAfterChrome();
 });
 
 // ===== Tabs - browser-style strip for open maps =====
@@ -17151,11 +18264,11 @@ function sideToggleGroup(topbar, toggleSide){
 // There the toggle moves to the start of the bar, where the floating shells
 // already keep it, and it goes home again once the window is wider than the
 // breakpoint (a phone turned to landscape). Every other shell places it
-// itself: classic, rail and zen in the bar, dock in the dock, and minimal
+// itself: classic, rail, zen and studio in the bar, dock in the dock, and minimal
 // hides it behind its launcher.
 function placeSideToggle(){
   const b=document.body.classList;
-  if(['ui-classic','ui-rail','ui-zen','ui-dock','ui-minimal'].some(c=>b.contains(c))) return;
+  if(['ui-classic','ui-rail','ui-zen','ui-dock','ui-minimal','ui-studio'].some(c=>b.contains(c))) return;
   const topbar=document.querySelector('.topbar'), toggleSide=$('#toggleSide'), brand=document.querySelector('.brand');
   if(!topbar || !toggleSide || !brand) return;
   if(window.matchMedia('(max-width: 720px)').matches){
@@ -17180,7 +18293,10 @@ function refitStageAfterChrome(){
 function applyUiLayout(id){
   const classic=(id==='classic'||id==='mirror'), rail=(id==='rail'), zen=(id==='zen'),
         dock=(id==='dock'), split=(id==='split'), minimal=(id==='minimal'), mirror=(id==='mirror'),
-        outline=(id==='outline');
+        outline=(id==='outline'), studio=(id==='studio');
+  // Studio clears the sidebar's .collapsed; off it, a phone's sidebar is closed
+  // only while it has that class, and not every branch below puts it back.
+  if(!studio && document.body.classList.contains('ui-studio') && window.matchMedia('(max-width: 720px)').matches) $('#side').classList.add('collapsed');
   document.body.classList.toggle('ui-classic', classic);   // mirror reuses every classic rule
   document.body.classList.toggle('ui-rail', rail);
   document.body.classList.toggle('ui-zen', zen);
@@ -17189,8 +18305,9 @@ function applyUiLayout(id){
   document.body.classList.toggle('ui-minimal', minimal);
   document.body.classList.toggle('ui-mirror', mirror);
   document.body.classList.toggle('ui-outline', outline);
+  document.body.classList.toggle('ui-studio', studio);
   document.body.classList.remove('outline-open');   // the outline dock starts folded
-  if(!outline){
+  if(!outline && !studio){
     document.getElementById('outlinePane')?.remove();
     _olPrev='';
     // A fresh pane must render, never hit the shape/label caches.
@@ -17203,7 +18320,6 @@ function applyUiLayout(id){
   if (!zen) document.getElementById('zenPin')?.remove();
   document.body.classList.remove('side-open');    // the dock slide-over is always closed on a switch
   const _minMenu=document.getElementById('minimalMenu'); if(_minMenu) _minMenu.hidden=true;   // ditto the launcher menu
-  if(document.body.classList.contains('ui-deck')) exitDeck();   // presentation is transient
   // Only the split editor keeps the markdown pane on; every other layout
   // starts with it closed and the toggle reset.
   document.body.classList.remove('md-mode','md-ready');
@@ -17348,6 +18464,21 @@ function applyUiLayout(id){
     ensureOutlinePane();
     document.body.classList.add('outline-open');   // before rendering: a folded dock skips the pass
     withChildIndex(renderOutline);
+  }else if(studio){
+    // Studio pills: the canvas fills the window and the chrome floats over it
+    // as frosted pills. restoreShell() first, so whatever the previous layout
+    // reparented is home before the pieces are lifted onto the stage.
+    restoreShell();
+    stage.appendChild(topbar);
+    stage.appendChild(overview);
+    stage.appendChild(zoomRow);
+    stage.appendChild(hint);
+    const grp=sideToggleGroup(topbar, toggleSide);
+    grp.after(titleEdit);                        // title beside the ☰ group, as classic
+    [$('#userPill'),$('#tokenTotal'),$('#savePill')].forEach(p=>{ if(p) topbar.appendChild(p); });
+    overview.classList.remove('collapsed');      // its chevron is hidden here
+    side.classList.remove('collapsed');          // a slide-over: side-open shows it, on phones too
+    ensureOutlinePane();                         // the drawer starts closed; ▤ opens it
   }else if(minimal){
     // Minimal: the plain modern shell with the sidebar removed entirely - no
     // column, no slide-over. The compact ＋ stays in the brand row; the
@@ -17477,8 +18608,6 @@ function minimalSubPlacement(rect, subW, subH, vw, vh, menuLeft, menuRight){
     // Measure natural size without the CSS max-height cap (min(70vh,420px))
     // otherwise a tall Templates list would be capped at 420 and we'd think it
     // fits when it actually needs viewport-aware scrolling.
-    const prevMaxH = sub.style.maxHeight;
-    const prevOver = sub.style.overflowY;
     sub.style.maxHeight='none'; sub.style.overflowY='';
     sub.style.visibility='hidden'; sub.hidden=false;
     const w=sub.offsetWidth, h=sub.offsetHeight;
@@ -17677,11 +18806,11 @@ function wireZen(){
 }
 wireZen();
 function toggleDockSide(){ document.body.classList.toggle('side-open'); }
-// Dock/Minimal/Zen layouts: clicking anywhere outside the slide-over (or its
+// Dock/Minimal/Zen/Studio layouts: clicking anywhere outside the slide-over (or its
 // tabs/toggle) closes it again. Guarded so no other layout is affected.
 document.addEventListener('click',e=>{
   if(document.body.classList.contains('side-open')
-     && (document.body.classList.contains('ui-dock') || document.body.classList.contains('ui-minimal') || document.body.classList.contains('ui-zen'))
+     && (document.body.classList.contains('ui-dock') || document.body.classList.contains('ui-minimal') || document.body.classList.contains('ui-zen') || document.body.classList.contains('ui-studio'))
      && !e.target.closest('.side, #toggleSide, .side-tabs')) document.body.classList.remove('side-open');
 });
 function buildUiLayoutThumb(id){
@@ -17712,6 +18841,13 @@ function buildUiLayoutThumb(id){
     <rect x="21" y="12" width="8"  height="2" rx="1" fill="var(--ink-soft,#bbb)"/>
     <rect x="25" y="17" width="8"  height="2" rx="1" fill="var(--ink-soft,#bbb)"/>
     <rect x="25" y="22" width="8"  height="2" rx="1" fill="var(--ink-soft,#bbb)"/>
+  </svg></span>`;
+  if(id==='studio') return `<span class="style-thumb"><svg viewBox="0 0 70 40" width="70" height="40">
+    <rect x="2"  y="2"  width="66" height="36" rx="4" fill="var(--paper-2,#ddd)" stroke="var(--line)"/>
+    <rect x="6"  y="5"  width="18" height="6"  rx="3" fill="var(--chrome,#eee)" stroke="var(--line)"/>
+    <rect x="42" y="5"  width="22" height="6"  rx="3" fill="var(--chrome,#eee)" stroke="var(--line)"/>
+    <rect x="6"  y="19" width="16" height="9"  rx="2" fill="var(--chrome,#eee)" stroke="var(--line)"/>
+    <rect x="6"  y="30" width="16" height="5"  rx="2.5" fill="var(--chrome,#eee)" stroke="var(--line)"/>
   </svg></span>`;
   if(id==='minimal') return `<span class="style-thumb"><svg viewBox="0 0 70 40" width="70" height="40">
     <rect x="2"  y="2"  width="66" height="8"  rx="2" fill="var(--chrome,#eee)" stroke="var(--line)"/>
@@ -18068,7 +19204,8 @@ $('#themeBtn').onclick=(e)=>{
                   : (document.body.classList.contains('ui-mirror') ? 'mirror'
                   : (document.body.classList.contains('ui-classic') ? 'classic'
                   : (document.body.classList.contains('ui-outline') ? 'outline'
-                  : (document.body.classList.contains('ui-minimal') ? 'minimal' : 'modern')))))));
+                  : (document.body.classList.contains('ui-studio') ? 'studio'
+                  : (document.body.classList.contains('ui-minimal') ? 'minimal' : 'modern'))))))));
   // The colour-theme picker shows 20 curated built-ins in a 2-row
   // horizontally scrollable grid (like Layout), with the Add theme tile
   // at the end; remaining 45 themes via Add theme → library grid.
@@ -18100,11 +19237,12 @@ $('#themeBtn').onclick=(e)=>{
     <div class="tp-section tp-section-special">
       <div class="tp-label">I am
         <button class="tp-cog" data-cog="look" title="Look settings (JSON)">\u2699</button>
+        <button class="tp-motion" type="button">\u224B</button>
       </div>
       <div class="tp-grid tp-scroll-row">
         ${LOOKS.map(l=>`
           <button class="theme-opt${l.id===curLook?' active':''}" data-cat="look" data-id="${l.id}">
-            ${buildLookThumb(l)}<span class="theme-name">${l.name}</span>
+            ${buildLookThumb(l)}<span class="theme-name">${l.name}</span>${lookAnimates(l.id) ? '<span class="look-moves" aria-hidden="true" title="Animated">\u224B</span><span class="sr-only">, animated</span>' : ''}
           </button>`).join('')}
       </div>
     </div>
@@ -18128,6 +19266,9 @@ $('#themeBtn').onclick=(e)=>{
           <button class="theme-opt${l.id===curLayout?' active':''}" data-cat="layout" data-id="${l.id}" title="${l.desc}">
             ${buildLayoutThumb(l.id)}<span class="theme-name">${l.name}</span>
           </button>`).join('')}
+          <button class="theme-opt layout-import" data-cat="addlayout" title="Import a layout from the layouts/ folder">
+            <span class="li-tile">+</span><span class="theme-name">Import</span>
+          </button>
       </div>
     </div>
     <div class="tp-section">
@@ -18142,8 +19283,8 @@ $('#themeBtn').onclick=(e)=>{
     <div class="tp-section">
       <div class="tp-label">Display size <span class="tp-hint">scales the whole interface</span></div>
       <div class="tp-scale">
-        <button class="scale-opt${isUiScaleAuto()?' active':''}" data-scale="auto">Auto</button>
-        ${[80,90,100,110,125].map(p=>`
+        <button class="scale-opt${isUiScaleAuto()?' active':''}" data-scale="auto">${autoScaleLabel()}</button>
+        ${[80,90,100,110,125,150,200].map(p=>`
           <button class="scale-opt${(!isUiScaleAuto() && p===Math.round(getUiScale()*100))?' active':''}" data-scale="${p}">${p}%</button>`).join('')}
       </div>
     </div>`;
@@ -18191,7 +19332,7 @@ $('#themeBtn').onclick=(e)=>{
       ev.preventDefault();
       const card=row.querySelector('.theme-opt');
       const step=((card?card.offsetWidth:160)+4)*4;
-      row.scrollBy({left: Math.sign(ev.deltaY)*step, behavior:'smooth'});
+      row.scrollBy({left: Math.sign(ev.deltaY)*step, behavior:_reducedMotionQ && _reducedMotionQ.matches ? 'auto' : 'smooth'});
     }, {passive:false});
     // Reveal the current selection rather than always starting at the left.
     const act = row.querySelector('.theme-opt.active');
@@ -18203,10 +19344,11 @@ $('#themeBtn').onclick=(e)=>{
       ev.stopPropagation();
       const cat=opt.dataset.cat, id=opt.dataset.id;
       if(cat==='theme') applyTheme(id);
-      else if(cat==='addtheme'){ closeThemePanel(); showThemeImportForm(); }
+      else if(cat==='addtheme'){ closeThemePanel(); showThemeImportForm(); return; }   // the panel is gone: nothing below applies
       else if(cat==='look') applyLook(id);
       else if(cat==='style') applyMapStyle(id);
       else if(cat==='layout') applyMapLayout(id);
+      else if(cat==='addlayout'){ closeThemePanel(); showLayoutImportForm(); return; }
       else if(cat==='ui'){
         applyUiLayout(id);
         const repositionUi=()=>{
@@ -18228,6 +19370,15 @@ $('#themeBtn').onclick=(e)=>{
       opt.classList.add('active');
     };
   });
+  const motionBtn=themePanel.querySelector('.tp-motion');
+  if(motionBtn){
+    paintLookMotionButton(motionBtn);
+    motionBtn.onclick=ev=>{
+      ev.stopPropagation();
+      setLookMotion(!lookMotionOn());
+      paintLookMotionButton(motionBtn);
+    };
+  }
   themePanel.querySelectorAll('.scale-opt').forEach(opt=>{
     opt.onclick=ev=>{
       ev.stopPropagation();
@@ -18435,104 +19586,6 @@ function toggleFocusMode(){
 }
 $('#focusBtn')?.addEventListener('click', toggleFocusMode);
 
-// ===== Presentation - canvas-only walkthrough of the map =====
-// Walks the map breadth-first (root, its children, then each level below) and
-// steps the viewport from node to node. Chrome is hidden by body.ui-deck; the
-// current node gets an accent ring, the rest of the map dims. ←/→ move, Esc
-// leaves; clicking the canvas also advances. Works from every app layout.
-let _deck=null;   // { list:[nodeIds], idx }
-function deckBuildList(){
-  const list=[], hidden=hiddenSet();
-  const walk=(ids)=>{
-    const next=[];
-    for(const id of ids){
-      if(hidden.has(id)) continue;
-      list.push(id);
-      next.push(...childrenOf(id));
-    }
-    if(next.length) walk(next);
-  };
-  if(map) walk([map.rootId]);
-  return list;
-}
-function enterDeck(){
-  if(!map || _deck) return;
-  const list=withChildIndex(deckBuildList);
-  if(!list.length) return;
-  _deck={list, idx:0};
-  document.body.classList.add('ui-deck');
-  const bar=document.createElement('div');
-  bar.id='deckBar';
-  bar.innerHTML=`<span class="deck-title"></span>
-    <span class="deck-pos"></span>
-    <span class="deck-nav">
-      <button type="button" id="deckPrev" title="Previous (←)">◀</button>
-      <button type="button" id="deckNext" title="Next (→)">▶</button>
-      <button type="button" id="deckExit" title="Exit (Esc)">✕</button>
-    </span>`;
-  bar.querySelector('#deckPrev').onclick=()=>deckStep(-1);
-  bar.querySelector('#deckNext').onclick=()=>deckStep(1);
-  bar.querySelector('#deckExit').onclick=exitDeck;
-  document.body.appendChild(bar);
-  deckGo(0);
-  toast('Presentation - ← → to move, Esc to exit');
-}
-function exitDeck(){
-  if(!_deck) return;
-  _deck=null;
-  // Capture the map point sitting under the stage centre BEFORE the chrome
-  // comes back. body.ui-deck hides the bars with display:none, so leaving the
-  // deck hands back a stage that is narrower by the sidebar and shorter by the
-  // top and status bars; with no compensation the node being presented jumped
-  // out of the centre by exactly half of that (121px at 1080p in the modern
-  // shell). The bars have no width transition, so the new size is readable at
-  // once - same reframe the sidebar toggle uses.
-  const {w:SW,h:SH}=_stageSize();
-  const cx=(SW/2-view.x)/view.k, cy=(SH/2-view.y)/view.k;
-  document.body.classList.remove('ui-deck');
-  document.getElementById('deckBar')?.remove();
-  document.querySelectorAll('.node.deck-current').forEach(n=>n.classList.remove('deck-current'));
-  if(map && isFinite(cx) && isFinite(cy)){
-    const {w:W1,h:H1}=_stageSize();
-    if(W1>1 && H1>1) _reframeSmooth(cx, cy, W1, H1);
-  }
-}
-function deckStep(d){ if(_deck) deckGo(_deck.idx + d); }
-function deckGo(i){
-  if(!_deck) return;
-  const n=_deck.list.length;
-  i=((i%n)+n)%n;
-  _deck.idx=i;
-  const id=_deck.list[i], node=map.nodes[id];
-  if(!node) return;
-  document.querySelectorAll('.node.deck-current').forEach(x=>x.classList.remove('deck-current'));
-  document.querySelector(`.node[data-id="${id}"]`)?.classList.add('deck-current');
-  const {w:SW,h:SH}=_stageSize();
-  animateViewTo({x: SW/2-(node.x+(node.w||120)/2)*view.k,
-                 y: SH/2-(node.y+(node.h||40)/2)*view.k,
-                 k: view.k}, 260);
-  const bar=document.getElementById('deckBar');
-  if(bar){
-    bar.querySelector('.deck-title').textContent=nodeTextPlain(node.text||'')||'(untitled)';
-    bar.querySelector('.deck-pos').textContent=(i+1)+' / '+n;
-  }
-}
-// Deck keys are captured (phase 1) so the map's own arrow/Esc handlers don't
-// also fire while presenting.
-document.addEventListener('keydown',e=>{
-  // ime-exempt: deck mode has no text entry at all.
-  if(!document.body.classList.contains('ui-deck')) return;
-  if(e.key==='ArrowRight'){ e.preventDefault(); e.stopPropagation(); deckStep(1); }
-  else if(e.key==='ArrowLeft'){ e.preventDefault(); e.stopPropagation(); deckStep(-1); }
-  else if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); exitDeck(); }
-}, true);
-// Clicking anywhere on the canvas advances to the next node.
-$('#stage')?.addEventListener('click',e=>{
-  if(!document.body.classList.contains('ui-deck')) return;
-  if(e.target.closest('#deckBar')) return;
-  deckStep(1);
-});
-
 // Zen layout's pinned toolbar, persisted per browser. The pin button exists
 // only while the zen layout is active; the body class and the stored value
 // are what matter, so the Preferences card can flip it from any layout.
@@ -18570,6 +19623,7 @@ const PREFS = [
   // Appearance - the choices the palette panel and the chrome remember
   { key:'mindspark:theme',             kind:'pref',      section:'Appearance', label:'Colour theme',      show:v=>v||'light (default)' },
   { key:'mindspark:look',              kind:'pref',      section:'Appearance', label:'"I am" look',       show:v=>v||'office (default)' },
+  { key:'mindspark:lookMotion',        kind:'pref',      section:'Appearance', label:'Look animations',   show:v=>v==='off' ? 'off' : 'on (default)' },
   { key:'mindspark:uiLayout',          kind:'pref',      section:'Appearance', label:'Interface layout',  show:v=>v||'modern (default)' },
   { key:'mindspark:uiScale',           kind:'pref',      section:'Appearance', label:'Interface scale',   show:v=>v ? Math.round(parseFloat(v)*100)+'%' : 'auto' },
   { key:'mindspark:sideW',             kind:'pref',      section:'Appearance', label:'Sidebar width',     show:v=>v||'default' },
@@ -19932,9 +20986,20 @@ function showSharedBanner(){
   _setBannerHeightVar(b);
   b.addEventListener('mousedown',e=>e.stopPropagation());
   $('#sbCopy').onclick=()=>{
-    try{ sessionStorage.setItem('mindspark:pendingImport', JSON.stringify(_shareePayload(map))); }catch(e){}
+    if(!stashForCopy(map)) return;
     location.href = location.origin + location.pathname;
   };
+}
+// Hand a map to consumePendingImport() across the reload that follows. False when
+// the browser refuses it (sessionStorage holds about 5 MB, a few photos): the
+// caller then stays where it is. It used to reload anyway, with nothing to copy.
+function stashForCopy(m){
+  try{ sessionStorage.setItem('mindspark:pendingImport', JSON.stringify(_shareePayload(m))); return true; }
+  catch(e){
+    console.warn('could not hand the map over to be copied:', e && e.message);
+    toast('This map is too large for the browser to copy this way - its images may need to be smaller.');
+    return false;
+  }
 }
 async function consumePendingImport(){
   let raw; try{ raw=sessionStorage.getItem('mindspark:pendingImport'); }catch(e){ return false; }
@@ -20235,8 +21300,7 @@ const Collab = (function(){
   // stash the current map, leave the room, reload - consumePendingImport() (which
   // runs after sign-in) creates and saves the editable copy.
   function saveCopy(){
-    if(!map){ return; }
-    try{ sessionStorage.setItem('mindspark:pendingImport', JSON.stringify(_shareePayload(map))); }catch(e){}
+    if(!map || !stashForCopy(map)) return;
     stop(false);
     toast('Opening your copy…');
     location.href = location.origin + location.pathname;
@@ -20333,7 +21397,6 @@ function rememberSharedMap(entry){
   _saveSharedStore(a);
 }
 function forgetSharedMap(id){ _saveSharedStore(_sharedStore().filter(x=>x.id!==id)); refreshList(); toast('Removed from list'); }
-function openSharedFromLibrary(sm){ openSharedInPlace(sm.id, sm.token); }
 // ---- "Shared by me" library: maps you've published; opening one connects to the LIVE
 // shared copy (polling + merge) so you actually see collaborators' edits. ----
 function _sharedByMeStore(){ try{ return JSON.parse(localStorage.getItem('mindspark:sharedByMe')||'[]'); }catch(e){ return []; } }
@@ -20348,26 +21411,6 @@ function rememberSharedByMe(entry){
   if(typeof refreshList==='function') refreshList();
 }
 function forgetSharedByMe(room){ _saveSharedByMeStore(_sharedByMeStore().filter(x=>x.room!==room)); refreshList(); toast('Removed from Shared by me'); }
-function openSharedByMeRowMenu(btn, sm){
-  if(_rowPop && _rowPop._for==='sbm:'+sm.room){ closeRowMenu(); return; }
-  if(typeof closeAllMenus==='function') closeAllMenus();
-  closeRowMenu();
-  const pop=document.createElement('div'); pop.className='row-pop'; pop._for='sbm:'+sm.room;
-  pop.innerHTML='<button data-a="open"><span class="rp-ic">\u2197</span>Open live copy</button>'+
-    '<button data-a="copyedit"><span class="rp-ic">\u270F\uFE0F</span>Copy edit link</button>'+
-    (accessControlAvailable()?'<button data-a="access"><span class="rp-ic">\uD83D\uDD10</span>Manage access</button>':'')+
-    '<button data-a="forget" class="danger"><span class="rp-ic">\u2715</span>Remove from list</button>';
-  pop.style.visibility='hidden'; pop.style.left='-9999px'; pop.style.top='-9999px';
-  document.body.appendChild(pop);
-  positionRowPop(pop, btn);
-  const editLink=location.origin+location.pathname+'#shared='+sm.room+':'+sm.token;
-  pop.querySelector('[data-a="open"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); openSharedInPlace(sm.room, sm.token); };
-  pop.querySelector('[data-a="copyedit"]').onclick=async ev=>{ ev.stopPropagation(); closeRowMenu(); try{ await navigator.clipboard.writeText(editLink); toast('Edit link copied'); }catch(e){} };
-  const sbmAc=pop.querySelector('[data-a="access"]');
-  if(sbmAc) sbmAc.onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); openAccessPanel(sm.room); };
-  pop.querySelector('[data-a="forget"]').onclick=ev=>{ ev.stopPropagation(); closeRowMenu(); forgetSharedByMe(sm.room); };
-  armRowPop(pop, btn);
-}
 function openSharedRowMenu(btn, sm){
   const key='sh:'+(sm.room||sm.id);
   if(_rowPop && _rowPop._for===key){ closeRowMenu(); return; }
@@ -20407,25 +21450,26 @@ async function publishSharedMap(){
     + 'to named collaborators - that needs a '+forgeName()+' sign-in.\n\n'
     + 'The link stays editable until you remove the map from "Shared by me".')) return;
   if(!map._editToken) map._editToken = 'e'+Math.random().toString(36).slice(2,10)+Math.random().toString(36).slice(2,6);
-  let room = map._shareRoom || map.id;
-  const body = JSON.stringify(_shareePayload(map));
+  const target = map;    // opening another map during the upload must not give that map this room and token
+  let room = target._shareRoom || target.id;
+  const body = JSON.stringify(_shareePayload(target));
   try{
     let r=await _collabFetch(sharedApiUrl(room), { method:'PUT', headers:{'Content-Type':'application/json','X-Edit-Token':map._editToken}, body });
     if(r.status===403){
       // Base room was claimed under a different (older) token and is locked. Move to a
       // fresh room id so the owner always gets a working edit link.
-      room = map.id+'~'+Math.random().toString(36).slice(2,7); map._shareRoom = room;
+      room = target.id+'~'+Math.random().toString(36).slice(2,7); target._shareRoom = room;
       r=await _collabFetch(sharedApiUrl(room), { method:'PUT', headers:{'Content-Type':'application/json','X-Edit-Token':map._editToken}, body });
     }
     if(!r.ok) throw new Error('HTTP '+r.status);
-    const editLink=location.origin+location.pathname+'#shared='+room+':'+map._editToken;
+    const editLink=location.origin+location.pathname+'#shared='+room+':'+target._editToken;
     try{ await navigator.clipboard.writeText(editLink); }catch(e){ console.warn('clipboard write failed:', e.message); toast('Could not copy the edit link'); }
-    map._shareRoom = room;
+    target._shareRoom = room;
     // New editable shares require collaborators to sign in (legacy links stay anonymous
     // until re-shared). Owner-only route: without an identity it 401s, so don't pretend.
     if(named){ try{ await accessApi(room, 'link', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ access:'edit-auth' }) }); }catch(e){} }
-    rememberSharedByMe({ id: map.id, room, token: map._editToken, title: map.title, color: map.color });
-    if(typeof scheduleSave==='function' && !map._cloudEdit) scheduleSave();   // persist the token in the owner repo so re-publishing reuses it
+    rememberSharedByMe({ id: target.id, room, token: target._editToken, title: target.title, color: target.color });
+    if(!target._cloudEdit){ if(map===target) scheduleSave(); else _runSave(target); }   // persist the token in the owner repo so re-publishing reuses it
     toast(named ? 'Edit link copied - collaborators sign in with '+forgeName()+' to open it.'
                 : 'Edit link copied - anyone with this link can edit.');
   }catch(e){ toast('Could not publish: '+(e.message||e)); }
@@ -20562,7 +21606,6 @@ function cloudDiff(base, cur){
 // Adopt the server's merged map (your edits + others') so editors converge.
 function adoptCloudMerged(merged){
   if(!merged || typeof merged!=='object') return;
-  const selId = sel && sel.id;
   map.nodes = merged.nodes||{};
   map.links = merged.links||[];
   if(merged.title!=null) map.title=merged.title;
@@ -20575,7 +21618,7 @@ function adoptCloudMerged(merged){
   sanitizeMapData(map);                  // the room's copy is as untrusted as a share link
   if('style' in merged) map.style=merged.style;
   if(merged.vars) map.vars=merged.vars;
-  sel = (selId && map.nodes[selId]) ? map.nodes[selId] : null;
+  if(sel && !map.nodes[sel]) sel=null;   // an id, and kept while its node is: this used to deselect on every save
   if($('#mapTitle')) $('#mapTitle').value=map.title;
   render();
 }
@@ -20587,27 +21630,30 @@ let _cloudSaveTimer=0, _cloudPollTimer=0, _cloudPollSig='';
 // longer matches - a 403), re-publish the CURRENT content to a fresh room id and
 // rebind the live session. The old link is already dead, so a new one is the only fix.
 async function _recoverCloudSave(ce){
-  if(map._healing) return false; map._healing=true;
+  const target=map;      // the user may open another map while this waits: everything below is about this one
+  if(target._healing) return false; target._healing=true;
   try{
     const baseId=String(ce.id||'').split('~')[0];
     let owned=null; try{ owned=await Store.get(baseId); }catch(e){}
-    if(!owned) return false;                     // not the owner -> can't reset someone else's room
+    if(!owned || map!==target) return false;     // not the owner -> can't reset someone else's room
+    const sent=_cloneObj(_shareePayload(target));
     const room=baseId+'~'+Math.random().toString(36).slice(2,7);
     const token=owned._editToken || ce.token || ('e'+Math.random().toString(36).slice(2,10));
     const url=sharedApiUrl(room); if(!url) return false;
-    const r=await _collabFetch(url,{method:'PUT',headers:{'Content-Type':'application/json','X-Edit-Token':token},body:JSON.stringify(_shareePayload(map))});
+    const r=await _collabFetch(url,{method:'PUT',headers:{'Content-Type':'application/json','X-Edit-Token':token},body:JSON.stringify(sent)});
     if(!r.ok) return false;
-    map._cloudEdit={id:room,token}; map._cloudView=room;
-    map._cloudBase=_cloneObj(_shareePayload(map));
-    rememberSharedMap({id:room,token,title:map.title,color:map.color});
+    target._cloudEdit={id:room,token}; target._cloudView=room;
+    target._cloudBase=sent;
+    rememberSharedMap({id:room,token,title:target.title,color:target.color});
     try{ _saveSharedStore(_sharedStore().filter(x=>x.id!==baseId)); }catch(e){}   // drop the dead base-room entry
+    if(map!==target) return true;                // left meanwhile: the edit is saved, and the page is another map's now
     const link=location.origin+location.pathname+'#shared='+room+':'+token;
     try{ window.history.replaceState(null,'',link); }catch(e){}
     try{ await navigator.clipboard.writeText(link); }catch(e){ console.warn('clipboard write failed:', e.message); toast('Could not copy the link'); }
-    _cloudPollSig=JSON.stringify(_shareePayload(map)); _cloudPollRev=null; stopCloudPoll(); startCloudPoll(room);
+    _cloudPollSig=JSON.stringify(sent); _cloudPollRev=null; stopCloudPoll(); startCloudPoll(room);
     toast('Old share link was out of sync - created a fresh editable link (copied). Re-share it with collaborators.');
     return true;
-  } finally { map._healing=false; }
+  } finally { target._healing=false; }
 }
 // The shared map whose last edit has not reached the room because a save of it
 // failed. It holds the page like any unsaved edit (hasUnsavedWork), and a network
@@ -20636,20 +21682,50 @@ async function _doCloudSave(ce, retried){
   const cur=_shareePayload(map);
   const ops=cloudDiff(map._cloudBase||cur, cur);
   if(!ops.length){ _cloudSaveSettled(); $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved'; return; }
+  // A copy, because the payload shares its nodes with the live map: what the user
+  // does while the request is out has to show up as a difference from this.
+  const sent=_cloneObj(cur);
   try{
     const r=await _collabFetch(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) });
     if(!r.ok) throw new Error('HTTP '+r.status);
-    const res=await r.json().catch(()=>null);
-    if(res && res.map) adoptCloudMerged(res.map);
-    map._cloudBase=_cloneObj(_shareePayload(map));   // base = what's now on the server
-    _cloudPollSig = JSON.stringify(res && res.map ? res.map : _shareePayload(map));
-    if(res && res.map) _noteCloudRev(r); else _cloudPollRev=null;   // what we hold is that revision
+    const res=await r.json().catch(()=>null), merged=res && res.map;
+    // Another map was opened meanwhile. The edit reached the room; its merged map
+    // must not be adopted into the map on screen now, which is what used to happen:
+    // the user's own map was overwritten, and its next save made that permanent.
+    if(map!==target){ target._cloudBase=sent; if(_cloudUnsaved===target) _cloudSaveSettled(); return; }
+    const since=cloudDiff(sent, _shareePayload(map)), selWas=sel;
+    if(merged) adoptCloudMerged(merged);
+    map._cloudBase=merged ? _cloneObj(_shareePayload(map)) : sent;   // base = what's now on the server
+    _cloudPollSig = JSON.stringify(merged || sent);
+    if(merged) _noteCloudRev(r); else _cloudPollRev=null;   // what we hold is that revision
     nudgeCloudPoll();
     _cloudSaveSettled();
+    if(since.length){
+      // Edits made while the request was out go back on top of the merged map and
+      // out with the next save. Adopting alone dropped them, under a "Saved" pill.
+      if(merged){
+        applyCollabOps(map, since);
+        if(selWas && map.nodes[selWas]) sel=selWas;
+        const t=$('#mapTitle'); if(t && t.value!==map.title) t.value=map.title;
+        render();
+      }
+      scheduleCloudSave();
+      return;
+    }
     $('#savePill').classList.remove('saving'); $('#saveText').textContent='Saved';
   }catch(e){
+    // Left for another map: nothing here can retry it, so say it did not make it,
+    // as flushCloudSave() does, and leave the new map's save pill alone.
+    const left=()=>{
+      console.warn('shared map: the last edit was not saved:', e && e.message);
+      if(_cloudUnsaved===target) _cloudSaveSettled();
+      toast('Your last change to the shared map was not saved ('+((e && e.message) || e)+').');
+    };
+    if(map!==target) return left();
     if(!retried && /\b403\b/.test(String(e.message))){
-      if(await _recoverCloudSave(ce)) return _doCloudSave(map._cloudEdit, true);
+      const healed=await _recoverCloudSave(ce);
+      if(map!==target){ if(!healed) left(); return; }
+      if(healed) return _doCloudSave(map._cloudEdit, true);
       _cloudSaveFailed(target, false);
       $('#savePill').classList.remove('saving'); $('#saveText').textContent='Save failed';
       toast('This shared link is out of sync. Ask the map owner for a fresh edit link.');
@@ -20684,7 +21760,7 @@ function flushCloudSave(announce){
   if(!pending) return;
   const target=map, ce=target && target._cloudEdit; if(!ce) return;
   const url=sharedApiUrl(ce.id); if(!url) return;
-  const sent=_shareePayload(target);
+  const sent=_cloneObj(_shareePayload(target));   // a copy: the user may stay and go on editing
   const ops=cloudDiff(target._cloudBase||sent, sent);
   if(!ops.length){ _cloudSaveSettled(); return; }
   const failed=e=>{
@@ -20696,7 +21772,7 @@ function flushCloudSave(announce){
     _collabFetchNow(url, { method:'PATCH', headers:{'Content-Type':'application/json','X-Edit-Token':ce.token}, body:JSON.stringify({ops}) })
       .then(r=>{
         if(!r.ok) throw new Error('HTTP '+r.status);
-        target._cloudBase=_cloneObj(sent);
+        target._cloudBase=sent;
         if(_cloudUnsaved===target) _cloudSaveSettled();
       })
       .catch(failed);
@@ -20769,15 +21845,7 @@ function _setBannerHeightVar(b){
   requestAnimationFrame(()=>{ try{ const h=Math.ceil(b.getBoundingClientRect().height/_uiZ());
     if(h>0) document.documentElement.style.setProperty('--shared-banner-h', h+'px'); }catch(e){} });
 }
-window.addEventListener('resize', ()=>{ const b=document.getElementById('cloudEditBanner')||document.getElementById('sharedBanner'); if(b) _setBannerHeightVar(b); });
-function showCloudEditBanner(){
-  if($('#cloudEditBanner')) return;
-  const b=document.createElement('div'); b.id='cloudEditBanner'; b.className='shared-banner';
-  b.innerHTML='<span class="sb-eye">\u270F\uFE0F</span>'
-    +'<span class="sb-text">You\u2019re editing a <b>shared</b> map - changes save for everyone with the link</span>';
-  document.body.appendChild(b);
-  _setBannerHeightVar(b);
-}
+window.addEventListener('resize', ()=>{ const b=document.getElementById('sharedBanner'); if(b) _setBannerHeightVar(b); });
 // ---- Shared-map core (used by direct-link boot AND in-place open from the sidebar) ----
 async function _fetchSharedMap(id){
   const url=sharedApiUrl(id); if(!url) return null;
@@ -20823,7 +21891,6 @@ function _applySharedMap(id, token, data){
 function exitSharedMode(){
   flushCloudSave(true);
   stopCloudPoll();
-  const ce=document.getElementById('cloudEditBanner'); if(ce) ce.remove();
   const sb=document.getElementById('sharedBanner'); if(sb) sb.remove();
   document.body.classList.remove('cloud-edit','shared-view','no-banner');
   READONLY=false;

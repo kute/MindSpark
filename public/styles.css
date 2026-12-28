@@ -25,7 +25,6 @@
     /* Universal hover tint: overlays the ink colour, so it darkens light
        surfaces and lightens dark surfaces - always a visible delta. */
     --hover:color-mix(in srgb, var(--ink) 12%, transparent);
-    --hover-strong:color-mix(in srgb, var(--ink) 20%, transparent);
     --shadow:0 2px 4px rgba(40,30,15,.06),0 8px 24px rgba(40,30,15,.10);
     --shadow-lg:0 10px 40px rgba(40,30,15,.18);
     --r:14px;
@@ -975,7 +974,7 @@
   .tab-new:hover{color:var(--accent-text);border-color:var(--accent)}
   /* Floating shells and single-column layouts have no top strip row -
      the tab strip stays hidden there unless tabbed workspace is enabled. */
-body.ui-classic:not(.tabs-on) #tabStrip, body.ui-rail:not(.tabs-on) #tabStrip, body.ui-zen:not(.tabs-on) #tabStrip, body.ui-mirror:not(.tabs-on) #tabStrip, body.ui-deck:not(.tabs-on) #tabStrip, body.ui-dock:not(.tabs-on) #tabStrip, body.ui-split:not(.tabs-on) #tabStrip, body.ui-minimal:not(.tabs-on) #tabStrip, body.ui-outline:not(.tabs-on) #tabStrip{display:none}
+body.ui-classic:not(.tabs-on) #tabStrip, body.ui-rail:not(.tabs-on) #tabStrip, body.ui-zen:not(.tabs-on) #tabStrip, body.ui-mirror:not(.tabs-on) #tabStrip, body.ui-dock:not(.tabs-on) #tabStrip, body.ui-split:not(.tabs-on) #tabStrip, body.ui-minimal:not(.tabs-on) #tabStrip, body.ui-outline:not(.tabs-on) #tabStrip{display:none}
   /* The closed markdown pane still has to be given a cell. ensureMdPane()
      builds #mdPane once and keeps it forever - it registers a window resize
      listener, so it is never torn down - while applyUiLayout() drops
@@ -1017,7 +1016,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   body.md-mode #mdPane{width:var(--md-w,40vw)}
   body:not(.md-mode) #mdPane{border-right-width:0}   /* a closed pane must be 0 wide, not 1px of border - see #outlinePane */
   body.md-resizing #mdPane{transition:none}                            /* no easing while dragging the divider */
-  @media (prefers-reduced-motion: reduce){ #mdPane{transition:none} }
   #mdPane .md-head{display:flex;align-items:center;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line);font-size:12px;font-weight:600;color:var(--ink-soft)}
   #mdPane .md-pos{margin-left:auto;font-size:11px;font-weight:400;color:var(--ink-soft);font-variant-numeric:tabular-nums}
   /* markdown editor formatting toolbar */
@@ -1111,7 +1109,7 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .tb#mdToggle.on{background:var(--accent);color:var(--accent-fg, #fff)}
 
   /* ===== Sidebar ===== */
-  .side{width:268px;min-height:0;position:relative;background:var(--chrome);border-right:1px solid var(--chrome-edge);display:flex;flex-direction:column;transition:width .22s cubic-bezier(.4,0,.2,1),background-color .3s ease,border-color .3s ease}
+  .side{width:268px;min-height:0;position:relative;background:var(--chrome);border-right:1px solid var(--chrome-edge);display:flex;flex-direction:column;transition:width .22s cubic-bezier(.4,0,.2,1)}
   /* width is !important on every collapsed rule: the expand path writes an
      inline width, and whichever code collapses the sidebar next must win over
      it or the column stays open and blank. */
@@ -1274,7 +1272,7 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .tb-more{display:none}
   .topbar.tb-compact .tb-sec{display:none}
   .topbar.tb-compact .tb-more{display:grid}
-  .search-wrap{display:flex;align-items:center;background:none;border:none;border-radius:0;box-shadow:none;overflow:hidden;width:0;transition:width .22s,background-color .3s ease,border-color .3s ease,color .3s ease}
+  .search-wrap{display:flex;align-items:center;background:none;border:none;border-radius:0;box-shadow:none;overflow:hidden;width:0;transition:width .22s}
   .search-wrap.open{width:230px;background:var(--paper-2);border-radius:9px}
   .search-wrap.open.replace-mode{width:420px}
   .search-wrap input{border:none;background:none;outline:none;font-family:inherit;font-size:12px;color:var(--ink);padding:9px 12px;width:100%;min-width:0}
@@ -1351,8 +1349,10 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .hint .close{float:right;margin-left:8px;cursor:pointer;color:var(--ink-soft);border:none;background:none;font-size:14px}
 
   /* ===== Nodes ===== */
-  .node{position:absolute;background:var(--card-bg);border:1.5px solid var(--line);border-radius:var(--node-radius, 12px);padding:var(--node-pad-y, 9px) var(--node-pad-x, 15px);font-size:calc(15px * var(--look-node-size, 1));font-weight:500;line-height:1.35;box-shadow:var(--shadow);width:max-content;max-width:240px;min-width:34px;user-select:none;transition:background-color .3s ease,color .3s ease,box-shadow .15s,border-color .15s,transform .06s;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;display:flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box}
-  .node:hover{box-shadow:var(--shadow-lg)}
+  .node{position:absolute;background:var(--card-bg);border:1.5px solid var(--line);border-radius:var(--node-radius, 12px);padding:var(--node-pad-y, 9px) var(--node-pad-x, 15px);font-size:calc(15px * var(--look-node-size, 1));font-weight:500;line-height:1.35;box-shadow:var(--shadow);width:max-content;max-width:240px;min-width:34px;user-select:none;transition:transform .06s;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;display:flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box}
+  /* The shadow eases in on hover only. As a transition on .node itself it also ran
+     on every topic whenever the theme changed: see "Theme switching" below. */
+  .node:hover{box-shadow:var(--shadow-lg);transition:box-shadow .15s,transform .06s}
   .node.root{font-family:var(--serif);font-weight:600;font-size:calc(19px * var(--look-node-size, 1));padding:var(--node-pad-y, 12px) var(--node-pad-x, 22px);border-width:0}
 
   /* Tree table cells are sized by the layout engine, not by their text. The
@@ -1371,7 +1371,7 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   /* Zebra striping - XMind-style alternating tint by tree depth. Only affects
      uncoloured nodes: the root and user-picked card colours carry inline
      background styles that win over these classes. Subtle color-mix so the
-     stripes follow every theme, and they ride the theme-switch transition. */
+     stripes follow every theme. */
   :root{
     --zebra-1:color-mix(in srgb, var(--card-bg) 93%, var(--accent));
     --zebra-2:color-mix(in srgb, var(--card-bg) 93%, var(--teal));
@@ -2155,16 +2155,12 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
      max(64px, 15%) of the stage and sags at most 26px more, so a paper lid
      to 15% + 70px hides whichever 120px band would land immediately above
      the curve at any stage height, while every band below the wire stays.
-     Both layers carry the paper opaquely, and that is load-bearing. A
-     background-image cannot interpolate, so it takes a new theme in one step
-     while background-color fades over 0.3s (see the transition block at the
-     end of this file). While the lid was the only opaque layer, the top
-     15% + 70px was already the new paper and everything below it was still
-     crossing to it - a hard seam straight across the map, just under the
-     wire, on every theme switch and on the boot repaint that applies the
-     saved theme. Painting the band tile on paper too leaves nothing for the
-     fade to show through, so the stage changes colour in one piece, the same
-     way the ruled-paper looks above already do. */
+     Both layers carry the paper opaquely. A background-image cannot
+     interpolate, so if the stage colour ever fades, a lid that is opaque alone
+     takes the new theme at once and leaves a hard seam across the map, just
+     under the wire. It did, back when the stage faded. Painting the band tile
+     on paper too means the stage changes colour in one piece either way, as
+     the ruled-paper looks above already do. */
   :root[data-look="mountain"] .stage{
     background-image:
       linear-gradient(180deg, var(--paper) 0 calc(15% + 70px), transparent calc(15% + 70px)),
@@ -2921,10 +2917,11 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
 }
 @keyframes matrixFall1{ 0%{transform:translateY(-32%)} 100%{transform:translateY(32%)} }
 @keyframes matrixFall2{ 0%{transform:translateY(-44%)} 100%{transform:translateY(44%)} }
-@media (prefers-reduced-motion:reduce){ :root[data-look="matrix"] .stage::before, :root[data-look="matrix"] .stage::after{animation-play-state:paused} }
+/* data-still: look animations off, or the device asks for less motion (app.js).
+   The rain canvas keeps its last frame; the backdrop pauses with it. */
+:root[data-still][data-look="matrix"] .stage::before, :root[data-still][data-look="matrix"] .stage::after{animation-play-state:paused}
 .matrix-rain{ position:absolute; inset:0; pointer-events:none; z-index:0; overflow:hidden; }
 .matrix-rain-canvas{ display:block; width:100%; height:100%; }
-@media (prefers-reduced-motion:reduce){ .matrix-rain{ display:none } }
 :root[data-look="matrix"] .nodebar{
   border-radius:4px;
   border:1px solid var(--accent);
@@ -3017,15 +3014,66 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
      rules themselves. Every layer fades to transparent rather than laying an
      opaque colour over part of the stage, which is the pairing that leaves a
      seam mid-fade - test/stage-theme-fade.test.mjs checks exactly that. */
-  :root[data-look="iitian"] .stage{
+  /* Drawn on .booklet-layer, not on .stage, so the paper moves with the map and
+     the question numbers stay on their lines: see .page-layer below. One
+     130px period (PAN_LAYERS in app.js) taller than the stage. */
+  :root[data-look="iitian"] .stage{ background-image:none; background-color:var(--paper); }
+  .booklet-layer{
+    position:absolute; left:0; right:0; top:-130px; height:calc(100% + 130px);
+    pointer-events:none; z-index:0; display:none;
+    will-change:transform; contain:paint;
+  }
+  :root[data-look="iitian"] .booklet-layer{
+    display:block;
     background-image:
       linear-gradient(90deg, transparent 0 64px, color-mix(in srgb, var(--accent) 35%, transparent) 64px 65px,
         transparent 65px 68px, color-mix(in srgb, var(--accent) 18%, transparent) 68px 69px, transparent 69px),
       repeating-linear-gradient(180deg, transparent 0 129px, color-mix(in srgb, var(--accent) 8%, transparent) 129px 130px),
       repeating-linear-gradient(180deg, transparent 0 25px, color-mix(in srgb, var(--line) 38%, transparent) 25px 26px);
     background-size:100% 100%,100% 130px,100% 26px;
-    background-color:var(--paper);
   }
+  /* Question numbers in the margin, in the student's hand. The box is a point
+     that follows the pan; only the numbers take clicks. Columns end at 30px
+     and 60px, inside the 64px rule, and the marks go just past the double
+     rule, where an examiner writes them. */
+  /* The answer sheet's header, above the first question (examHeaderBox). It is
+     in map space; app.js sets its box and the fixed field widths. */
+  .exam-head{
+    position:absolute; display:flex; box-sizing:border-box; pointer-events:none;
+    border:1.5px solid color-mix(in srgb, var(--accent) 55%, transparent); border-radius:2px;
+  }
+  .exam-field{
+    flex:1 1 0; min-width:0; display:flex; flex-direction:column; justify-content:space-between;
+    padding:5px 10px 6px; border-left:1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .exam-field:first-child{ border-left:none; }
+  .exam-label{
+    font-family:var(--sans); font-size:10px; font-weight:600; letter-spacing:.06em;
+    text-transform:uppercase; color:var(--ink-soft);
+  }
+  .exam-value{
+    font-family:Caveat, cursive; font-size:21px; font-weight:600; line-height:24px; color:var(--ink);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .exam-margin{ position:absolute; left:0; top:0; width:0; height:0; z-index:5; pointer-events:none; }
+  .exam-margin button{
+    position:absolute; top:0; width:30px; padding:0 1px 0 0; border:none; border-radius:4px;
+    background:none; cursor:pointer; pointer-events:auto;
+    font-family:Caveat, cursive; text-align:right; white-space:nowrap;
+  }
+  .exam-margin .exam-col0{ left:1px; }
+  .exam-margin .exam-col1{ left:31px; }
+  .exam-margin .exam-q{ color:var(--ink); font-size:19px; font-weight:700; line-height:20px; }
+  .exam-margin .exam-part{ color:var(--ink-soft); font-size:16px; font-weight:500; line-height:18px; }
+  .exam-margin button:hover{ color:var(--accent-text); }
+  .exam-margin button:focus-visible{ outline:2px solid var(--accent); outline-offset:-1px; }
+  .exam-margin .exam-q::after{
+    content:attr(data-marks); position:absolute; top:0;
+    color:var(--accent-text); font-size:17px;
+  }
+  .exam-margin:not(.exam-zoomed) .exam-q::after{ display:none; }
+  .exam-margin .exam-col1::after{ left:43px; }
+  .exam-margin .exam-col0::after{ left:107px; }
   /* Squared chrome. No rule below declares background or color: the sweep in
      test/color-contrast.test.mjs measures the winning background and text
      through the cascade, so a look that repainted them would move every
@@ -3162,6 +3210,105 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
     border-top:1.5px solid var(--ink); border-bottom:1.5px solid var(--ink);
     box-shadow:none;
   }
+  /* Page-position ruler: a fixed right-edge rail with one tick per percent
+     (longer and labelled every fifth), a glowing accent needle with a
+     rolling three-digit percentage, a shaded bracket for the visible span,
+     a hover ghost line and pointer scrubbing. Mounted by app.js outside
+     LOOK_FX so the look registry keeps its single page-layer entry. The
+     rail is 60px wide and fades toward the map; hidden unless there is a
+     fine hover pointer in a desktop-width viewport, and animated by JS
+     transform/opacity only. */
+  .scholar-ruler{
+    position:fixed; top:0; right:0; z-index:19;   /* under the floating hint (20) and toolbars (30) */
+    width:60px; height:calc(100dvh / var(--ui-zoom, 1));
+    display:none; overflow:hidden; cursor:crosshair;
+    touch-action:none; -webkit-user-select:none; user-select:none;
+    font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  .scholar-ruler.is-visible{ display:block; }
+  .scholar-ruler:focus-visible{ outline:1px solid var(--accent); outline-offset:-2px; }
+  .scholar-frost{
+    position:absolute; inset:0; pointer-events:none;
+    background:color-mix(in srgb, var(--paper) 55%, transparent);
+    -webkit-backdrop-filter:blur(9px); backdrop-filter:blur(9px);
+    -webkit-mask-image:linear-gradient(to left, #000 0 40%, rgba(0,0,0,.55) 72%, transparent 100%);
+    mask-image:linear-gradient(to left, #000 0 40%, rgba(0,0,0,.55) 72%, transparent 100%);
+  }
+  .scholar-track{ position:absolute; left:0; right:0; top:0; height:0; will-change:transform; }
+  .scholar-tick{ position:absolute; left:0; right:0; height:0; will-change:transform; }
+  .scholar-tick-line{
+    position:absolute; right:0; top:0; height:1px; width:10px;
+    background:var(--ink); transform-origin:right center;
+  }
+  .scholar-tick-line.major{ width:20px; }
+  .scholar-tick-label{
+    position:absolute; right:24px; top:0; transform:translateY(-50%);
+    font-size:9px; line-height:1; letter-spacing:.08em;
+    color:var(--ink); white-space:nowrap; pointer-events:none;
+  }
+  .scholar-bracket{
+    position:absolute; left:0; right:0; top:0; height:0; opacity:0;
+    pointer-events:none; will-change:transform,opacity;
+  }
+  .scholar-bracket-fill{ position:absolute; inset:0; background:var(--ink); }
+  .scholar-bracket-edge{ position:absolute; left:0; right:0; height:1px; background:var(--ink); opacity:.5; }
+  .scholar-bracket-top{ top:0; }
+  .scholar-bracket-bottom{ bottom:0; }
+  .scholar-needle{
+    position:absolute; left:0; right:0; top:0; height:0;
+    will-change:transform,opacity;
+  }
+  .scholar-needle-line{
+    position:absolute; left:0; right:0; top:0; height:1px;
+    background:var(--accent); box-shadow:0 0 6px var(--accent);
+  }
+  .scholar-readout{
+    position:absolute; right:2px; top:4px; white-space:nowrap;
+    font-size:9px; line-height:1; letter-spacing:.08em;
+    color:var(--accent-text);
+  }
+  .scholar-digits{ display:inline-flex; align-items:flex-start; height:1em; line-height:1; overflow:hidden; vertical-align:top; }
+  /* The column is a full 0-9 strip that slides; only .scholar-digits clips. A
+     clip here would slide away with the strip and blank every digit but 0. */
+  .scholar-digit-col{
+    display:flex; flex-direction:column;
+    will-change:transform; transition:transform .18s cubic-bezier(.2,.8,.2,1);
+  }
+  .scholar-digit-col>span{ display:block; height:1em; line-height:1em; }
+  .scholar-pct{ margin-left:2px; }
+  /* Branch names: the map's main branches beside the rail, like the website's
+     section names. The box ignores the pointer so the map under it stays
+     draggable; only the names themselves take clicks. */
+  .scholar-branches{
+    position:fixed; top:0; right:60px; z-index:19; width:170px;
+    height:calc(100dvh / var(--ui-zoom, 1));
+    display:none; pointer-events:none;
+  }
+  .scholar-branches.is-visible{ display:block; }
+  .scholar-branch{
+    position:absolute; right:0; top:0; max-width:100%;
+    padding:1px 6px; border:none; border-radius:4px; cursor:pointer; pointer-events:auto;
+    background:color-mix(in srgb, var(--paper) 82%, transparent); color:var(--ink);
+    font:600 11px/16px var(--sans); text-align:right;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    will-change:transform,opacity;
+  }
+  .scholar-branch:hover{ color:var(--accent-text); }
+  .scholar-branch:focus-visible{ outline:2px solid var(--accent); outline-offset:-1px; }
+  .scholar-ghost{
+    position:absolute; left:0; right:0; top:0; height:0; opacity:0;
+    pointer-events:none; will-change:transform,opacity;
+  }
+  .scholar-ghost-line{ position:absolute; left:0; right:0; top:-1.5px; height:3px; background:var(--ink); }
+  @media (max-width:1023px), (pointer:coarse), (hover:none){
+    .scholar-ruler, .scholar-branches{ display:none !important; }
+  }
+  @media (prefers-reduced-motion: reduce){
+    .scholar-ruler *{ transition:none !important; animation:none !important; }
+  }
+  @media print{
+    .scholar-ruler, .scholar-branches{ display:none !important; }
+  }
 
 /* A sonar ping, because the static rings above are a DIAGRAM of sonar rather
      than sonar: the whole idea is a pulse. One ring expands from the centre and
@@ -3226,11 +3373,20 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   }
   /* Cog beside a section label - opens that section's JSON settings. */
   .theme-panel-large .tp-label{ display:flex; align-items:center; gap:6px; }
-  .theme-panel-large .tp-cog{
+  .theme-panel-large .tp-cog, .theme-panel-large .tp-motion{
     background:none; border:none; cursor:pointer; padding:0 2px; line-height:1;
     font-size:12px; color:var(--ink-soft); opacity:.7;
   }
-  .theme-panel-large .tp-cog:hover{ opacity:1; color:var(--accent-text); }
+  .theme-panel-large .tp-cog:hover, .theme-panel-large .tp-motion:hover{ opacity:1; color:var(--accent-text); }
+  /* Look animations on: the accent, like the badges on the looks it moves.
+     Off or held still by the device: struck through and faded. */
+  .theme-panel-large .tp-motion{ font-size:13px; color:var(--accent-text); opacity:.9; }
+  .theme-panel-large .tp-motion.paused{ color:var(--ink-soft); opacity:.5; text-decoration:line-through; }
+  /* A finger needs more than the glyph: a larger hit area, same look. */
+  @media (pointer:coarse){
+    .theme-panel-large .tp-cog, .theme-panel-large .tp-motion{ padding:8px 7px; margin:-8px -3px; }
+  }
+  .theme-panel-large .tp-motion:focus-visible, .theme-panel-large .tp-cog:focus-visible{ outline:2px solid var(--accent); outline-offset:1px; border-radius:3px; }
   /* Explanatory line and inline error inside a .var-form card. */
   .var-form .vf-hint{
     font-size:12px; line-height:1.5; color:var(--ink-soft); margin:-2px 0 12px;
@@ -3352,24 +3508,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .theme-panel-large .tp-grid.tp-scroll-row > .theme-opt{
     flex:0 0 160px; width:160px; min-width:0;
   }
-   /* Colour theme: 3 rows (4 columns) visible, horizontally scrollable like
-      the single-row sections. A grid fills down before across, so it gets
-      explicit rows and auto-flowing columns; overflow lands in new columns
-      past the visible four rather than wrapping to a 4th row. The column min
-      (166px) matches what the "I am" cards measure on a full-width panel:
-      (700px panel - 24px padding - 12px gaps) / 4 columns. The fifth column
-      (custom + Add theme tiles) is what forces every column to its minimum -
-      with it the fr share never expands, so the minimum IS the card width. */
-  .theme-panel-large .tp-grid.tp-scroll-row.tp-scroll-3row{
-    display:grid; gap:4px; overflow-x:auto; overflow-y:hidden;
-    grid-template-columns:none; grid-template-rows:repeat(3,auto);
-    grid-auto-flow:column; grid-auto-columns:minmax(166px,1fr);
-    scroll-behavior:smooth; scrollbar-width:none; position:relative;
-  }
-  .theme-panel-large .tp-grid.tp-scroll-row.tp-scroll-3row::-webkit-scrollbar{ display:none; }
-  .theme-panel-large .tp-grid.tp-scroll-row.tp-scroll-3row > .theme-opt{
-    flex:none; width:auto;
-  }
   /* Edge fades: the only cue that more options exist off-screen. Applied with
      a mask so they tint whatever is behind them, and only on the side that
      actually has more to show - a permanent fade would imply content that
@@ -3395,6 +3533,9 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
      apply to grid items). */
   .theme-panel-large .tp-grid.tp-scroll-row.tp-scroll-2rows{
     display:grid;
+    /* none: the phone rule's two fixed columns would take the first four
+       cards and squeeze them to a sliver beside the scrolling ones. */
+    grid-template-columns:none;
     grid-template-rows:repeat(2,auto);
     grid-auto-flow:column;
     grid-auto-columns:minmax(160px,1fr);
@@ -3412,6 +3553,12 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
     padding:6px 8px; border:1.5px solid transparent; border-radius:9px;
     background:transparent; cursor:pointer; text-align:left;
     font-family:inherit; font-size:13px; font-weight:500; color:var(--ink);
+    position:relative;
+  }
+  /* Marks the looks whose scenery moves (lookAnimates() in app.js). */
+  .theme-opt .look-moves{
+    position:absolute; top:5px; right:7px; pointer-events:none;
+    font-size:13px; line-height:1; color:var(--accent-text); opacity:.85;
   }
   .theme-opt:hover{background:var(--hover)}
   .theme-opt.active{border-color:var(--accent); background:var(--paper-2)}
@@ -3520,7 +3667,7 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .empty h2{font-family:var(--serif);font-size:26px;color:var(--ink);margin:0 0 8px}
   .empty p{margin:0 0 20px;line-height:1.6}
 
-  .toast{position:absolute;bottom:64px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--toolbar-bg);color:var(--toolbar-text);padding:11px 20px;border-radius:11px;font-size:13.5px;font-weight:500;box-shadow:var(--shadow-lg);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s,background-color .3s ease,border-color .3s ease,color .3s ease;z-index:50}
+  .toast{position:absolute;bottom:64px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--toolbar-bg);color:var(--toolbar-text);padding:11px 20px;border-radius:11px;font-size:13.5px;font-weight:500;box-shadow:var(--shadow-lg);opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;z-index:50}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
   /* ===== Login overlay (cloud / static-deploy mode only) ===== */
   .login-overlay{
@@ -3948,7 +4095,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .export-pop button span:not(.ex-ic){display:flex; flex-direction:column; line-height:1.3}
   .export-pop button b{font-weight:600; font-size:13px}
   .export-pop button i{font-style:normal; color:var(--ink-soft); font-size:11.5px; margin-top:1px}
-  .export-pop .ex-div{height:1px; background:var(--chrome-edge); margin:4px 6px}
 
   /* ===== Templates popover (classic floating) ===== */
   .tpl-pop{
@@ -4035,7 +4181,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   body.focus-mode .hint,
   body.focus-mode .save-pill,
   body.focus-mode .user-pill,
-  body.focus-mode .empty .btn-row,
   body.focus-mode .statusbar,
   body.focus-mode .search-wrap{display:none !important}
   body.focus-mode .app{grid-template-columns:1fr}
@@ -4140,7 +4285,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   .pf-meter{height:6px; border-radius:999px; background:var(--hover); overflow:hidden; margin:2px 0 6px}
   .pf-meter-bar{height:100%; background:var(--accent); border-radius:999px}
   .pf-meter-bar.warn{background:#c62828}
-  .pf-note{font-size:12px; color:var(--ink-soft); margin-top:4px}
   .pf-select{font-family:inherit; font-size:13px; padding:4px 8px; border-radius:6px; border:1px solid var(--line);
     background:var(--node-bg,#fff); color:var(--ink); max-width:100%}
   .pf-check{display:inline-flex; align-items:center; gap:2px; font-size:13px; cursor:pointer}
@@ -4257,7 +4401,7 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
     html, body{ height:auto !important; overflow:visible !important; }
     .topbar, .side, .overview, .hint, .save-pill, .token-total, .statusbar,
     .nodebar, .search-wrap, .user-pill, .bulk-bar, .focus-exit,
-    .picker, .tpl-pop, .export-pop, .theme-panel, #outlinePane, #deckBar, #tabStrip{ display:none !important; }
+    .picker, .tpl-pop, .export-pop, .theme-panel, #outlinePane, #tabStrip{ display:none !important; }
     .app{ grid-template-columns:1fr !important; }
     .stage{ width:100% !important; height:auto !important; overflow:visible !important; }
     body, .app, .stage{ background:#fff !important; }
@@ -4463,7 +4607,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
   body.shared-view #donateBtn,
   body.shared-view .hint,
   body.shared-view .save-pill,
-  body.shared-view .menu-toggle,
   body.shared-view #addChild,
   body.shared-view #prefsBtn,
   body.shared-view #tabsBtn,
@@ -4492,9 +4635,9 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
 
   /* ===== Display-size (UI scale) control in theme panel ===== */
   .theme-panel .tp-hint{ font-weight:400; text-transform:none; letter-spacing:0; color:var(--ink-soft); font-size:10.5px; margin-left:6px; }
-  .theme-panel .tp-scale{ display:flex; gap:6px; }
+  .theme-panel .tp-scale{ display:flex; flex-wrap:wrap; gap:6px; }  /* one row; wraps only on a phone */
   .theme-panel .scale-opt{
-    flex:1; padding:5px 0; border:1px solid var(--chrome-edge); border-radius:8px;
+    flex:1 0 auto; min-width:54px; padding:5px 6px; white-space:nowrap; border:1px solid var(--chrome-edge); border-radius:8px;
     background:var(--node-bg); color:var(--ink); cursor:pointer;
     font-family:var(--sans); font-size:12.5px; font-weight:600;
   }
@@ -4617,8 +4760,6 @@ body.ui-classic.tabs-on.md-ready .stage{grid-column:3;grid-row:2}
     font-size:14px; font-weight:600; cursor:pointer; transition:opacity .15s; }
   .oauth-btn:hover{ opacity:.9; }
   .oauth-btn svg{ width:18px; height:18px; fill:currentColor; }
-  .oauth-or{ display:flex; align-items:center; gap:10px; margin:15px 2px 2px; color:var(--ink-soft); font-size:12px; }
-  .oauth-or::before, .oauth-or::after{ content:''; flex:1; height:1px; background:var(--line); }
 
 /* Pinned maps: small badge before the title in the sidebar list. */
 .map-item.pinned .nm::before{ content:'\1F4CC'; margin-right:6px; font-size:.85em; opacity:.9; }
@@ -5187,33 +5328,6 @@ body.ui-mirror .hint{left:auto;right:18px}           /* hint bottom-right */
 body.ui-mirror.shared-view .breadcrumb{transform:translateX(-50%) translateY(-4px)}
 body.ui-mirror.shared-view .breadcrumb.shown{transform:translateX(-50%) translateY(0)}
 
-/* ---- Presentation: chrome vanishes, the canvas fills the window and the map
-   is walked node by node (breadth-first). The current node gets an accent
-   ring and the rest of the map dims; a slim bar top-centre shows the node
-   title, the position in the walk and prev/next controls. ---- */
-body.ui-deck .app{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr)}
-body.ui-deck .stage{grid-column:1;grid-row:1}
-body.ui-deck .side, body.ui-deck .topbar, body.ui-deck .statusbar,
-body.ui-deck .hint, body.ui-deck .overview, body.ui-deck .breadcrumb,
-body.ui-deck .save-pill, body.ui-deck .search-wrap, body.ui-deck #mdPane,
-body.ui-deck .focus-exit{display:none !important}
-#deckBar{
-  position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:500;
-  display:flex;align-items:center;gap:12px;max-width:min(92vw, 640px);
-  padding:6px 8px 6px 14px;background:var(--chrome);
-  border:1px solid var(--chrome-edge);border-radius:12px;box-shadow:var(--shadow);
-  font-size:13px;color:var(--ink);
-}
-#deckBar .deck-title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#deckBar .deck-pos{font-variant-numeric:tabular-nums;color:var(--ink-soft);font-size:12px;flex:0 0 auto}
-#deckBar .deck-nav{display:flex;gap:4px}
-#deckBar button{width:30px;height:30px;border-radius:8px;border:none;background:none;color:var(--ink-soft);cursor:pointer;font-size:13px;line-height:1}
-#deckBar button:hover{background:var(--hover);color:var(--ink)}
-#deckBar #deckExit:hover{background:color-mix(in srgb, var(--accent) 14%, transparent);color:var(--accent-text)}
-body.ui-deck .node{transition:opacity .3s ease}
-body.ui-deck .node:not(.deck-current){opacity:.28}
-body.ui-deck .node.deck-current{box-shadow:0 0 0 3px var(--accent)}
-
 /* ---- Outline dock: the modern shell plus a live tree panel between the
    sidebar and the canvas (side | outline | canvas). Folded by default - the
    ▤ toolbar button opens it. Rows select + centre the node; the twist folds
@@ -5223,7 +5337,7 @@ body.ui-outline.outline-open .app{grid-template-columns:auto auto minmax(0,1fr)}
 body.ui-outline .topbar, body.ui-outline .statusbar{grid-column:2/-1}
 body.ui-outline .stage{grid-column:3;grid-row:3}
 body.ui-outline #mdToggle{display:none}
-body:not(.ui-outline) #outlineBtn{display:none}
+body:not(.ui-outline):not(.ui-studio) #outlineBtn{display:none}
 #outlinePane{
   grid-column:2;grid-row:3;display:flex;flex-direction:column;min-width:0;min-height:0;
   width:0;overflow:hidden;background:var(--paper);border-right:1px solid var(--line);
@@ -5259,8 +5373,127 @@ body.ui-outline.shared-view .app{grid-template-columns:auto minmax(0,1fr)}
 body.ui-outline.shared-view #outlinePane{display:none}
 body.ui-outline.shared-view .stage{grid-column:2;grid-row:3}
 
+/* ---- Studio pills: Loom-inspired full-bleed canvas with frosted floating
+   pill chrome, bottom-left minimap card above a compact zoom pill, slide-over
+   sidebar, and on-demand floating outline drawer (bottom sheet on phones). ---- */
+body.ui-studio .app{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr)}
+body.ui-studio .stage{grid-column:1;grid-row:1}
+body.ui-studio .statusbar{display:none}
+body.ui-studio .side-rail, body.ui-studio .side-resize{display:none}
+body.ui-studio .side{
+  position:fixed;top:12px;left:12px;bottom:12px;width:min(300px,86vw);z-index:400;
+  background:color-mix(in srgb, var(--chrome) 92%, transparent);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid var(--chrome-edge);border-radius:18px;
+  box-shadow:var(--shadow-lg);
+  transform:translateX(calc(-100% - 24px));
+  transition:transform .24s cubic-bezier(.22,1,.36,1);
+}
+body.ui-studio.side-open .side{transform:translateX(0)}
+/* Closed panels are hidden once they have slid away, not just moved off screen:
+   Tab must not land on a control nobody can see. */
+body.ui-studio:not(.side-open) .side{visibility:hidden;transition:transform .24s cubic-bezier(.22,1,.36,1), visibility 0s .24s}
+body.ui-studio .topbar{
+  position:absolute;top:14px;left:14px;right:14px;z-index:30;pointer-events:none;
+  background:none;border-bottom:none;padding:0;flex-wrap:nowrap;gap:8px;align-items:center;
+}
+body.ui-studio .topbar.tb-wrap{flex-wrap:wrap}
+body.ui-studio .topbar > *{pointer-events:auto}
+body.ui-studio .tb-group{
+  background:color-mix(in srgb, var(--chrome) 86%, transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--chrome-edge);border-radius:999px;padding:4px;
+  box-shadow:var(--shadow);gap:2px;
+}
+body.ui-studio .tb-group .tb{border-radius:999px}
+body.ui-studio .tb-sep{display:none}
+body.ui-studio .title-edit{
+  max-width:min(240px, 28vw);padding:7px 14px;border-radius:999px;
+  background:color-mix(in srgb, var(--chrome) 86%, transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--chrome-edge);box-shadow:var(--shadow);
+}
+body.ui-studio .search-wrap{
+  background:color-mix(in srgb, var(--chrome) 86%, transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--chrome-edge);border-radius:999px;box-shadow:var(--shadow);
+}
+body.ui-studio .search-wrap.open{background:var(--paper-2)}
+body.ui-studio .save-pill{
+  margin:0;border-radius:999px;
+  background:color-mix(in srgb, var(--chrome) 86%, transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--chrome-edge);box-shadow:var(--shadow);
+}
+body.ui-studio .overview{
+  position:absolute;bottom:62px;left:14px;right:auto;z-index:29;
+  flex-direction:column;align-items:stretch;gap:0;padding:0;
+  background:none;border:none;box-shadow:none;
+}
+body.ui-studio .overview .minimap{
+  width:176px;height:112px;border-radius:14px;
+  background:color-mix(in srgb, var(--chrome) 84%, transparent);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--chrome-edge);box-shadow:var(--shadow);
+}
+body.ui-studio .overview-toggle{display:none}
+body.ui-studio .zoom-row{
+  position:absolute;bottom:14px;left:14px;right:auto;z-index:30;
+  flex-direction:row;align-items:center;gap:2px;padding:3px 5px;
+  background:color-mix(in srgb, var(--chrome) 86%, transparent);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  border:1px solid var(--chrome-edge);border-radius:999px;
+  box-shadow:var(--shadow);
+}
+body.ui-studio .zoom-row button{width:30px;height:30px;border-radius:999px;font-size:15px}
+body.ui-studio #zoomSlider{display:none}
+body.ui-studio .hint{
+  position:absolute;bottom:14px;right:14px;left:auto;z-index:20;
+  background:var(--chrome);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  border:1px solid var(--chrome-edge);border-radius:999px;
+  padding:7px 14px;box-shadow:var(--shadow);font-size:11.5px;color:var(--ink-soft);
+  max-width:min(460px, 52vw);
+}
+body.ui-studio .breadcrumb{top:64px;left:50%;transform:translateX(-50%) translateY(-4px)}
+body.ui-studio .breadcrumb.shown{transform:translateX(-50%) translateY(0)}
+body.ui-studio #outlinePane{
+  position:fixed;top:68px;left:14px;bottom:188px;z-index:45;
+  width:min(276px, 26vw);border-radius:16px;
+  background:color-mix(in srgb, var(--chrome) 90%, transparent);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  border:1px solid var(--chrome-edge);box-shadow:var(--shadow-lg);
+  transition:opacity .18s ease, transform .2s cubic-bezier(.22,1,.36,1);
+}
+body.ui-studio:not(.outline-open) #outlinePane{visibility:hidden;transition:opacity .18s ease, transform .2s cubic-bezier(.22,1,.36,1), visibility 0s .2s;opacity:0;transform:translateX(-12px);pointer-events:none;width:min(276px, 26vw)}
+body.ui-studio.outline-open #outlinePane{opacity:1;transform:translateX(0);pointer-events:auto}
+body.ui-studio.md-ready .app{grid-template-columns:auto minmax(0,1fr)}
+body.ui-studio #mdPane{grid-column:1;grid-row:1}
+body.ui-studio.md-ready .stage{grid-column:2;grid-row:1}
+body.ui-studio.tabs-on .app{grid-template-rows:auto minmax(0,1fr)}
+body.ui-studio.tabs-on #tabStrip{grid-column:1;grid-row:1;display:flex}
+body.ui-studio.tabs-on .stage{grid-column:1;grid-row:2}
+body.ui-studio.tabs-on.md-ready .app{grid-template-columns:auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+body.ui-studio.tabs-on.md-ready #tabStrip{grid-column:1/-1;grid-row:1}
+body.ui-studio.tabs-on #mdPane{grid-column:1;grid-row:2}
+body.ui-studio.tabs-on.md-ready .stage{grid-column:2;grid-row:2}
+body.ui-studio.focus-mode .overview,
+body.ui-studio.focus-mode .zoom-row,
+body.ui-studio.focus-mode .hint,
+body.ui-studio.focus-mode #outlinePane,
+body.ui-studio.shared-view .overview,
+body.ui-studio.shared-view #outlinePane{display:none !important}
+/* Focus mode is canvas only: these outrank the pane and tab placements above. */
+body.ui-studio.focus-mode #mdPane, body.ui-studio.focus-mode #tabStrip{display:none !important}
+body.ui-studio.focus-mode .app{grid-template-columns:1fr !important;grid-template-rows:minmax(0,1fr) !important}
+body.ui-studio.focus-mode .stage{grid-column:1 !important;grid-row:1 !important}
+/* The live-session pill sits beside the zoom pill, not on top of it. */
+body.ui-studio #collabPill{left:194px}
+body.ui-studio.shared-view .app{padding-top:var(--shared-banner-h, 42px)}
+body.ui-studio.shared-view .breadcrumb{top:97px;left:50%;transform:translateX(-50%) translateY(-4px)}
+body.ui-studio.shared-view .breadcrumb.shown{transform:translateX(-50%) translateY(0)}
+
 @media (max-width:720px){
-  #deckBar{top:8px;left:8px;right:8px;transform:none;max-width:none}
   body.ui-outline .app{grid-template-columns:1fr}
   body.ui-outline .topbar, body.ui-outline .statusbar{grid-column:1}
   body.ui-outline .stage{grid-column:1;grid-row:3}
@@ -5327,45 +5560,68 @@ body.ui-outline.shared-view .stage{grid-column:2;grid-row:3}
      way out; give both controls back. */
   body.ui-split #mdToggle{display:grid}
   body.ui-split #mdPane .md-close{display:inline-block}
+  body.ui-studio .side{top:0;left:0;bottom:0;border-radius:0 18px 18px 0;width:min(300px, 88vw)}
+  body.ui-studio .side.collapsed{width:min(300px, 88vw) !important}
+  /* The phone scrim follows .collapsed; this slide-over opens with .side-open. */
+  body.ui-studio:not(.side-open) .stage::after{content:none !important}
+  body.ui-studio .topbar{top:10px;left:10px;right:10px;gap:6px}
+  body.ui-studio .title-edit{max-width:40vw;padding:6px 12px;font-size:14px}
+  body.ui-studio .overview, body.ui-studio .hint{display:none}
+  body.ui-studio .zoom-row{bottom:max(12px, env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);padding:4px 6px}
+  body.ui-studio .zoom-row button{width:38px;height:38px;font-size:17px}
+  body.ui-studio #collabPill{left:50%;transform:translateX(-50%);bottom:calc(max(12px, env(safe-area-inset-bottom)) + 56px)}
+  body.ui-studio #outlinePane{top:auto;left:10px;right:10px;bottom:max(66px, calc(env(safe-area-inset-bottom) + 58px));width:auto;max-height:50dvh;border-radius:16px}
+  body.ui-studio:not(.outline-open) #outlinePane{width:auto;transform:translateY(14px)}
+  body.ui-studio.outline-open #outlinePane{transform:translateY(0)}
 }
 
-/* ===== Smooth theme switching =====
-   When a Colour Theme (or a theme-config JSON) changes the custom
-   properties, these surfaces interpolate their colors over 0.3s - the same
-   easing as the theme cards - instead of snapping. Canvas textures
-   (background-image) are not interpolatable, so they still swap instantly
-   while the paper color underneath fades; node and edge strokes fade with
-   the theme too. Interactive hover controls use the shorter 0.2s so hover
-   feedback stays snappy. */
-body, .app, .topbar, .statusbar, .stage, .nodebar, .brand, .save-pill,
-.vf-card, .row-pop, .picker, .donate-card, .export-pop,
-.search-wrap, .minimap, .toast, .theme-panel, .notes-popup{
-  transition: background-color 0.3s ease, border-color 0.3s ease, color 0.3s ease;
-}
-#edges path{
-  transition: stroke 0.3s ease;
-}
+/* ===== Theme switching =====
+   A new theme shows at once. The page, the bars, the topics and the lines used to
+   fade to it over 0.3s, and that was the slowest animation in the app: text colour
+   is inherited, so a fade on body works out every topic's colour again on every
+   frame, on top of each topic's own fade. With 400 topics that was 5 frames in half
+   a second. Do not put a colour or shadow transition on .node or on anything that
+   holds them (test/stage-theme-fade.test.mjs). One cross-fade of the whole page
+   (document.startViewTransition) was tried: it stutters on a slow CPU, and clicks
+   go nowhere while it runs.
+   Controls keep a short fade for hover feedback. */
 .tb, .map-item, .scale-opt, .side-tab, .tpl-side-item, .title-edit,
 .overview, .zoom-val, .zoom-row button,
 input, textarea, select{
   transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 @media (prefers-reduced-motion: reduce){
-  body, .app, .topbar, .statusbar, .stage, .nodebar, .brand, .save-pill,
-  .vf-card, .row-pop, .picker, .donate-card, .export-pop,
-  .minimap, .theme-panel, .notes-popup, #edges path,
   .tb, .map-item, .scale-opt, .side-tab, .tpl-side-item, .title-edit,
   .overview, .zoom-val, .zoom-row button,
   input, textarea, select{
     transition: none !important;
   }
 }
+/* Everything else that slides, grows, turns or blinks. The colour fades are above,
+   and the sidebar, the canvas, the Zen toolbar and the rail's popups are handled
+   beside their own rules. Plain opacity fades of a dialog or a menu stay: nothing
+   moves. !important because the layouts restate these transitions with stronger
+   selectors. test/reduced-motion.test.mjs fails when a new one is missed. */
 @media (prefers-reduced-motion: reduce){
-  .wave-layer,.wave-layer-mid,.wave-layer-far{ display:none !important; }
-  .swell-layer{ display:none !important; }
-  .mountain-layer{ display:none !important; }
-  .studio-layer{ display:none !important; }
+  .node, .node .handle, .breadcrumb, .toast, .search-wrap, .overview-toggle,
+  .collab-cursor, #mdPane, #outlinePane, #outlinePane .ol-twist,
+  #mapList .folder-row .ol-twist, .login-token > summary::before,
+  .donate-amt, .donate-provider{
+    transition:none !important;
+  }
+  .theme-panel-large .tp-grid.tp-scroll-row{ scroll-behavior:auto; }
+  .node.link-source, .save-pill.saving .ring,
+  :root[data-look="matrix"] .breadcrumb .bc-crumb.current::after{
+    animation:none !important;
+  }
 }
+/* Look animations still: off in the theme panel, or the device asks for less
+   motion. app.js sets data-still for both (lookStill()). The scenery stays and
+   stops where it is: the sailboat's keyframes pause (from the first frame on
+   a still start, where every hull already sits on its wave), and the canvas
+   looks keep their last frame (_fxDrawStill draws one when they start still). */
+:root[data-still] .wave-layer,:root[data-still] .wave-layer-mid,:root[data-still] .wave-layer-far{ animation-play-state:paused !important; }
+:root[data-still] .swell-layer{ animation-play-state:paused !important; }
 .bp-panel:focus{ outline:none; }
 .bp-task-wrap{ margin:10px 0 6px; padding:0 14px; }
 .bp-task-label{ font-size:11px; opacity:.6; margin-bottom:2px; }

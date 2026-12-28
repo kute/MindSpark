@@ -374,6 +374,15 @@ export const ROOT_SURFACE = {
   '.bc-crumb': 'var(--chrome)', '.bc-sep': 'var(--chrome)',
   '.notes-popup': 'var(--sticky)', '.np-clear': 'var(--sticky)', '.np-editor': 'var(--sticky)',
   '.notes-popup button.primary': 'var(--sticky)',
+  // The research-scholar ruler floats over the paper stage; the frost wash
+  // is translucent paper, so the canvas paper underneath is the provable
+  // surface its tick labels and accent readout sit on.
+  '.scholar-tick-label': 'var(--paper)', '.scholar-readout': 'var(--paper)',
+  '.scholar-branch': 'var(--paper)',
+  // Written straight on the booklet paper.
+  '.exam-margin': 'var(--paper)', '.exam-margin button': 'var(--paper)',
+  '.exam-q': 'var(--paper)', '.exam-part': 'var(--paper)',
+  '.exam-label': 'var(--paper)', '.exam-value': 'var(--paper)',
 
   // The second half below covers selectors whose parent is a real DOM element
   // that the selector string does not name. `#tabRow .tab-close` never mentions
@@ -410,14 +419,13 @@ export const ROOT_SURFACE = {
   '.login-step-hint': 'var(--node-bg)', '.login-error': 'var(--node-bg)',
   '.login-share-note': 'var(--node-bg)',
   '.pane-label': 'var(--node-bg)', '.forge-tab': 'var(--node-bg)',
-  '.oauth-or': 'var(--node-bg)',
   '.donate-head': 'var(--node-bg)', '.donate-close': 'var(--node-bg)',
   '.donate-icon': 'var(--node-bg)', '.donate-label': 'var(--node-bg)',
   '.donate-back': 'var(--node-bg)',
   '.tpl-cat': 'var(--chrome)', '.tpl-item': 'var(--chrome)',
   '.pf-section': 'var(--node-bg)', '.pf-digest': 'var(--node-bg)',
   '.pf-label': 'var(--node-bg)', '.pf-value': 'var(--node-bg)', 'a.pf-value': 'var(--node-bg)',
-  '.pf-chip-x': 'var(--node-bg)', '.pf-note': 'var(--node-bg)',
+  '.pf-chip-x': 'var(--node-bg)',
   '.vf-close': 'var(--node-bg)', '.vf-skip': 'var(--node-bg)',
   '.vf-clear': 'var(--node-bg)', '.vf-doi-in': 'var(--node-bg)',
   '.kb-close': 'var(--node-bg)', '.kb-foot': 'var(--node-bg)',

@@ -339,6 +339,7 @@ describe('look motion stays composited or canvas-bound', () => {
       const decl = m[2].match(/animation\s*:\s*([^;]+)/);
       if (!decl) continue;
       const name = decl[1].trim().split(/\s+/)[0];
+      if (name === 'none') continue;   // switched off, for reduced motion
       const body = kf.get(name);
       assert.ok(body, `${m[1]} runs @keyframes ${name}, which does not exist`);
       const props = [...new Set([...body.matchAll(/(?:^|[;{]\s*)([a-z-]+)\s*:/g)].map(x => x[1]))];
@@ -369,11 +370,11 @@ describe('look motion stays composited or canvas-bound', () => {
     }
   });
 
-  test('prefers-reduced-motion hides every sailboat layer, not just one', () => {
+  test('look animations off (or reduced motion) stops every sailboat layer where it is, not just one', () => {
     // The three boat layers share one grouped rule; the swell keeps its own.
-    assert.match(CSS, /\.wave-layer,\.wave-layer-mid,\.wave-layer-far\{ display:none !important; \}/,
+    assert.match(CSS, /:root\[data-still\] \.wave-layer,:root\[data-still\] \.wave-layer-mid,:root\[data-still\] \.wave-layer-far\{ animation-play-state:paused !important; \}/,
       'a boat layer keeps animating for a user who asked the OS for less motion');
-    assert.match(CSS, /\.swell-layer\{ display:none !important; \}/,
+    assert.match(CSS, /:root\[data-still\] \.swell-layer\{ animation-play-state:paused !important; \}/,
       'the swell keeps animating for a user who asked the OS for less motion');
   });
 
@@ -491,6 +492,19 @@ describe('a look layer that follows the pan', () => {
     assert.ok(sizes.some(s => s.endsWith(` ${page}px`)), 'the header and footnote rules repeat once per page');
   });
 
+  test('the IITian booklet follows the pan on the same terms', () => {
+    const period = PAN_LAYERS['booklet-layer'];
+    const box = rule('.booklet-layer{');
+    assert.match(box, new RegExp(`top:-${period}px`));
+    assert.match(box, new RegExp(`height:calc\\(100% \\+ ${period}px\\)`));
+    assert.match(box, /pointer-events:\s*none/);
+    const look = rule(':root[data-look="iitian"] .booklet-layer{');
+    assert.match(look, /background-size:100% 100%,100% 130px,100% 26px/);
+    assert.equal(period % 130, 0);
+    const at = APP.indexOf("look==='iitian'");
+    assert.match(APP.slice(at, APP.indexOf('} else', at)), /panLayerOffset\(pad - miny, PAN_LAYERS\['booklet-layer'\], 1\)/);
+  });
+
   test('the layer follows a pan but is not hidden as motion', () => {
     const view = extractFunction('applyView');
     assert.match(view, /_syncPanLayer\(\)/, 'every pan, zoom and animated move goes through applyView');
@@ -498,10 +512,10 @@ describe('a look layer that follows the pan', () => {
     assert.match(sync, /translate3d\(0,/, 'vertical only: the gutter stays pinned to the left edge');
     assert.ok(!/backgroundPosition|background-position/.test(sync), 'a background shift would repaint the stage');
     assert.match(extractFunction('_syncLookFx'), /PAN_LAYERS\[/, 'mounting the look finds its pan layer');
-    // It moves only when the user moves the map, so reduced motion keeps it.
-    const reduced = CSS.slice(CSS.indexOf('@media (prefers-reduced-motion: reduce){\n  .wave-layer'));
-    assert.ok(!/\.page-layer/.test(reduced.slice(0, reduced.indexOf('}\n}') + 3)),
-      'the page layer is not an animation and should stay under prefers-reduced-motion');
+    // It moves only when the user moves the map, so it stays when look
+    // animations are still.
+    assert.ok(!/\[data-still\][^{]*\.(page|booklet)-layer/.test(CSS),
+      'the page layer is not an animation and should stay when look animations are still');
   });
 
   test('the PNG export anchors the page to the map the way the screen does', () => {

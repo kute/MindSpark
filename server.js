@@ -77,6 +77,10 @@ db.exec(`
     PRIMARY KEY (id, ts)
   );
   CREATE INDEX IF NOT EXISTS idx_versions_id ON map_versions (id, ts DESC);
+  CREATE TABLE IF NOT EXISTS version_blobs (
+    hash TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS folders (
     id        TEXT PRIMARY KEY,
     name      TEXT NOT NULL DEFAULT 'Folder',
@@ -127,7 +131,50 @@ const Q = {
   vList:   db.prepare('SELECT ts FROM map_versions WHERE id = ? ORDER BY ts DESC LIMIT 100'),
   vGet:    db.prepare('SELECT data FROM map_versions WHERE id = ? AND ts = ?'),
   vDelOld: db.prepare('DELETE FROM map_versions WHERE id = ? AND ts NOT IN (SELECT ts FROM map_versions WHERE id = ? ORDER BY ts DESC LIMIT 50)'),
-  vDelAll: db.prepare('DELETE FROM map_versions WHERE id = ?')
+  vDelAll: db.prepare('DELETE FROM map_versions WHERE id = ?'),
+  bInsert: db.prepare('INSERT OR IGNORE INTO version_blobs (hash, data) VALUES (?, ?)'),
+  bGet:    db.prepare('SELECT data FROM version_blobs WHERE hash = ?'),
+  bDel:    db.prepare('DELETE FROM version_blobs WHERE hash = ?'),
+  bUsed:   db.prepare('SELECT 1 FROM map_versions WHERE instr(data, ?) > 0 LIMIT 1'),
+  vStale:  db.prepare('SELECT data FROM map_versions WHERE id = ? ORDER BY ts DESC LIMIT -1 OFFSET 50'),
+  vAll:    db.prepare('SELECT data FROM map_versions WHERE id = ?')
+};
+// Deduplicate large inline data:image/* strings inside version snapshots only.
+// Live map rows and client API responses stay byte-identical; old un-deduped
+// versions continue to read transparently.
+const BLOB_PREFIX = '__msblob__:';
+const BLOB_MIN_LEN = 4096;
+const BLOB_RE = /"data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+"/g;
+const BLOB_TOKEN_RE = /"__msblob__:([0-9a-f]{64})"/g;
+const packVersionData = (data) => {
+  if (!data || data.length < BLOB_MIN_LEN || !data.includes('data:image/')) return data;
+  return data.replace(BLOB_RE, (quoted) => {
+    if (quoted.length < BLOB_MIN_LEN) return quoted;
+    const raw = quoted.slice(1, -1);
+    const hash = crypto.createHash('sha256').update(raw).digest('hex');
+    Q.bInsert.run(hash, raw);
+    return '"' + BLOB_PREFIX + hash + '"';
+  });
+};
+// Not cached: the lookup is a primary-key read, and holding images in memory
+// would cost megabytes apiece for the life of the process.
+const unpackVersionData = (data) => {
+  if (!data || !data.includes(BLOB_PREFIX)) return data;
+  return data.replace(BLOB_TOKEN_RE, (quoted, hash) => {
+    const row = Q.bGet.get(hash);
+    return row ? JSON.stringify(row.data) : quoted;
+  });
+};
+const blobHashes = (data) => data && data.includes(BLOB_PREFIX)
+  ? Array.from(data.matchAll(BLOB_TOKEN_RE), (m) => m[1]) : [];
+// Delete the images that only the versions in `gone` used. Call it after those
+// versions are dropped or overwritten; `kept` is the version just written.
+// Asking whether an image is still in use reads every stored version, so it is
+// asked only about images that actually left: a text edit asks about none.
+const pruneBlobs = (gone, kept) => {
+  const still = new Set(blobHashes(kept));
+  for (const hash of new Set(gone.flatMap(blobHashes)))
+    if (!still.has(hash) && !Q.bUsed.get(BLOB_PREFIX + hash)) Q.bDel.run(hash);
 };
 // Run fn() as one transaction. A save is up to five statements (the map, its
 // revision, the newest version, a new version, the prune); outside a
@@ -143,9 +190,16 @@ const upsert = (m) => inTransaction(() => {
   const updated = m.updated || Date.now();
   const pinned = m.pinned ? 1 : 0;
   const folderId = (typeof m.folderId === 'string' && m.folderId) ? m.folderId : null;
+  const existing = Q.mapData.get(m.id);   // before the write: see the no-op check below
   const r = Q.update.run(m.title || 'Untitled map', m.color || null, data, updated, pinned, folderId, m.id);
   if (r.changes === 0) Q.insert.run(m.id, m.title || 'Untitled map', m.color || null, data, updated, pinned, folderId);
   const rev = Q.rev.get(m.id).rev;
+  // Skip versioning entirely when content is unchanged: a no-op autosave that
+  // re-sends identical JSON needs no new snapshot, so packVersionData (a full
+  // JSON scan plus SHA-256 of any large images) and the version insert/update
+  // / prune are all avoided. Existing data is read before the update above so
+  // the comparison is against what was stored, not what we just wrote.
+  if (existing && existing.data === data) return rev;
   // Snapshot a version only when the content actually changed (skips no-op autosaves),
   // then prune to the most recent 50 per map. Saves within a minute of the newest
   // version refine that version instead of adding one: autosave runs after every
@@ -158,12 +212,15 @@ const upsert = (m) => inTransaction(() => {
   // up. Versions stamped in the future by older servers are left alone.
   const now = Date.now();
   const last = Q.vLatest.get(m.id, now);
-  if (!last || last.data !== data) {
+  const packed = packVersionData(data);
+  if (!last || last.data !== packed) {
     if (last && now - last.ts < VERSION_WINDOW_MS) {
-      Q.vUpdate.run(data, m.id, last.ts);
+      Q.vUpdate.run(packed, m.id, last.ts);
+      pruneBlobs([last.data], packed);
     } else {
-      Q.vInsert.run(m.id, now, data);
-      Q.vDelOld.run(m.id, m.id);
+      Q.vInsert.run(m.id, now, packed);
+      const stale = Q.vStale.all(m.id).map((v) => v.data);
+      if (stale.length) { Q.vDelOld.run(m.id, m.id); pruneBlobs(stale, packed); }
     }
   }
   return rev;
@@ -232,6 +289,14 @@ const refileMap = (id, folderId) => {
   if (folderId) m.folderId = folderId; else delete m.folderId;
   Q.mapRefile.run(folderId, JSON.stringify(m), id);
 };
+// Remove maps with their history and the images only that history used. The one
+// way a map row goes, so a folder delete cannot leave its images behind (it did:
+// they stayed in version_blobs for good). Call it inside a transaction.
+const dropMaps = (ids) => {
+  const gone = ids.flatMap((id) => Q.vAll.all(id).map((v) => v.data));
+  for (const id of ids) { Q.del.run(id); Q.vDelAll.run(id); }
+  pruneBlobs(gone, '');
+};
 const deleteFolder = (id, deleteMaps) => {
   const folder = Q.fGet.get(id);
   if (!folder) return null;
@@ -239,7 +304,7 @@ const deleteFolder = (id, deleteMaps) => {
     const parent = folderParent(folder);
     const maps = Q.fMaps.all(id).map(r => r.id);
     Q.fReparent.run(parent, id);
-    if (deleteMaps) for (const mapId of maps) { Q.del.run(mapId); Q.vDelAll.run(mapId); }
+    if (deleteMaps) dropMaps(maps);
     else for (const mapId of maps) refileMap(mapId, parent);
     Q.fDel.run(id);
     return { moved: deleteMaps ? 0 : maps.length, deleted: deleteMaps ? maps.length : 0 };
@@ -312,7 +377,8 @@ function buildMapFromSpec(spec) {
     if (n.listType === 'ul' || n.listType === 'ol') { node.listType = n.listType; node.align = node.align || 'left'; }
     if (n.bold === true) node.bold = true;
     if (n.italic === true) node.italic = true;
-    if (n.highlight === true) node.highlight = true;
+    if (typeof n.highlight === 'string' && n.highlight.trim()) node.highlight = n.highlight.trim();
+    else if (n.highlight === true) node.highlight = '#fff3a0';
     if (n.align === 'left' || n.align === 'center' || n.align === 'right') node.align = n.align;
     if (n.task === 'done' || n.task === 'todo') node.task = n.task;
     if (typeof n.marker === 'string') {
@@ -389,8 +455,8 @@ const COMPRESSIBLE = new Set([
 const GZIP_MIN = 1024;   // below this, the gzip header costs more than it saves
 // `entry` is an optional file-cache row; when present its gzip is computed once
 // and reused, instead of re-running gzipSync on every request for bytes that
-// have not changed. API responses pass nothing and still compress per response,
-// which is correct - they are generated fresh each time.
+// have not changed. Only a caller that passes `req` is compressed, which today is
+// the static files: API responses go out as they are.
 const send = (res, code, body, type='application/json', req, entry) => {
   const raw = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
@@ -463,7 +529,11 @@ const fileCache = new Map();
 function fileEntry(full, stat) {
   const hit = fileCache.get(full);
   if (hit && hit.mtimeMs === stat.mtimeMs) return hit;
-  if (fileCache.size >= 256) fileCache.clear();
+  if (fileCache.size >= 256) {
+    // Remove the oldest entry to keep the cache bounded rather than flushing all.
+    const oldestKey = fileCache.keys().next().value;
+    if (oldestKey !== undefined) fileCache.delete(oldestKey);
+  }
   const row = { mtimeMs: stat.mtimeMs, data: fs.readFileSync(full), gz: undefined };
   fileCache.set(full, row);
   return row;
@@ -531,9 +601,6 @@ const wantsHtml = (req) => /text\/html/.test(req.headers.accept || '');
 
 // ---- server --------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  const p = url.pathname;
-
   // Baseline security headers on every response.
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -560,6 +627,14 @@ const server = http.createServer(async (req, res) => {
     "form-action 'self'",
     "frame-ancestors 'none'"
   ].join('; ')));
+
+  // A request target like "//" is not a URL, and parsing it throws. Out here that
+  // was an unhandled rejection, which ends the process: one bad request from
+  // anyone who could reach the port, token or not, stopped the server.
+  let url;
+  try { url = new URL(req.url, 'http://x'); }
+  catch { return send(res, 400, { error: 'bad request' }); }
+  const p = url.pathname;
 
   try {
     // ----- access -----
@@ -611,8 +686,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/maps' && req.method === 'POST') {
       const m = await readBody(req);
       if (!isMapBody(m)) return send(res, 400, { error: 'body must be a JSON object' });
-      if (!m.id) return send(res, 400, { error: 'missing map id' });
-      const cur = staleWrite(req, String(m.id));
+      if (typeof m.id !== 'string' || !folderIdOk(m.id)) return send(res, 400, { error: 'missing or unusable map id' });
+      const cur = staleWrite(req, m.id);
       if (cur !== null) return revConflict(res, cur);
       const rev = upsert(m); res.setHeader('ETag', '"' + rev + '"');
       return send(res, 201, { ok: true, id: m.id, rev });
@@ -660,7 +735,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (p === '/api/import' && req.method === 'POST') {
-      if (process.env.IMPORT_TOKEN && req.headers.authorization !== 'Bearer ' + process.env.IMPORT_TOKEN)
+      if (process.env.IMPORT_TOKEN && !sameSecret(req.headers.authorization || '', 'Bearer ' + process.env.IMPORT_TOKEN))
         return send(res, 401, { error: 'unauthorized' });
       const spec = await readBody(req);
       let m;
@@ -690,7 +765,7 @@ const server = http.createServer(async (req, res) => {
         res.setHeader('ETag', '"' + rev + '"');
         return send(res, 200, { ok: true, id, rev });
       }
-      if (req.method === 'DELETE') { inTransaction(() => { Q.del.run(id); Q.vDelAll.run(id); }); res.writeHead(204); return res.end(); }
+      if (req.method === 'DELETE') { inTransaction(() => dropMaps([id])); res.writeHead(204); return res.end(); }
     }
 
     // ----- version history -----
@@ -701,7 +776,7 @@ const server = http.createServer(async (req, res) => {
     const vGetMatch = p.match(/^\/api\/maps\/([\w-]+)\/versions\/(\d+)$/);
     if (vGetMatch && req.method === 'GET') {
       const row = Q.vGet.get(vGetMatch[1], Number(vGetMatch[2]));
-      return row ? send(res, 200, row.data, 'application/json') : send(res, 404, { error: 'not found' });
+      return row ? send(res, 200, unpackVersionData(row.data), 'application/json') : send(res, 404, { error: 'not found' });
     }
 
     if (p === '/healthz') return send(res, 200, { ok: true });
@@ -741,7 +816,7 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(304);
           return res.end();
         }
-        if (rewritten) return send(res, 200, body, MIME['.html'], req);
+        if (rewritten) return send(res, 200, body, MIME['.html'], req, entry.htmlCache || (entry.htmlCache = {}));
         return send(res, 200, body, MIME[path.extname(full)] || 'application/octet-stream', req, entry);
       }
     }
